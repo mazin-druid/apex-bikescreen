@@ -81,6 +81,7 @@ internal class RoadScene(ctx: Context) : View(ctx) {
     private fun smooth(a: Float, b: Float, x: Float) = ((x - a) / (b - a)).coerceIn(0f, 1f).let { it * it * (3 - 2 * it) }
     private var scroll = 0f
     private var ride = 0f
+    private var parked = 0f // 0 riding … 1 stopped with a foot down
     private var bend = 0f
     private var lean = 0f
     private var cam = 0f
@@ -126,6 +127,9 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         cam += (camTarget - cam) * min(1f, dt * 1.2f)
         scroll = (scroll + dt * speed * 3.2f) % 1f
         if (moving) ride += dt // drives the suspension bob and engine shake; frozen when stopped
+        // stopped and upright → the rider puts a foot down (when that painted pose exists)
+        val parkTarget = if (!moving && abs(lean) < 6f) 1f else 0f
+        parked += (parkTarget - parked) * min(1f, dt * 4f)
 
         val horizon = h * 0.36f
         val s = min(w * 0.0034f, h * 0.0026f) // bike scale: small in a big world, so the camera has room to push in
@@ -447,8 +451,17 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         }
         val fx = sp > 0.05f // speed effects on; drawn into a layer so they only touch the bike's pixels
         val layer = if (fx) c.saveLayer(-wid, -hgt * 1.3f, wid, hgt * 0.3f, null) else -1
-        if (underAlpha > 0.02f) frame(i0, (underAlpha * 255).toInt())
-        if (mix > 0.02f) frame(i0 + 1, (mix * 255).toInt())
+        val foot = set.stop?.takeIf { parked > 0.02f }
+        val ridingAlpha = if (foot != null) 1f - parked else 1f
+        if (underAlpha > 0.02f && ridingAlpha > 0.02f) frame(i0, (underAlpha * ridingAlpha * 255).toInt())
+        if (mix > 0.02f && ridingAlpha > 0.02f) frame(i0 + 1, (mix * ridingAlpha * 255).toInt())
+        if (foot != null) { // the foot-down pose dissolves in as the bike stops
+            val fw = hgt * foot.width / foot.height
+            c.save(); c.rotate(lean)
+            bmpPaint.alpha = (parked * 255).toInt()
+            c.drawBitmap(foot, null, RectF(-fw / 2, -hgt, fw / 2, 0f), bmpPaint)
+            c.restore()
+        }
         bmpPaint.alpha = 255
         if (fx) {
             // glare sweeping over the bike: each passing streetlight after dark, a slow sun glint by day
@@ -496,7 +509,8 @@ internal class RoadScene(ctx: Context) : View(ctx) {
      * Painted frames as [lean][cycle]: lean columns run 45° left → 45° right, and each lean has a
      * riding cycle (wheel turning, suspension, fabric) played at [FPS] while moving.
      */
-    private class Sprites(val frames: List<List<Bitmap>>, val tailLights: List<Pair<Float, Float>?>)
+    /** [stop] is the optional foot-down pose (bike_<style>stop_0_0.png, cut from its own sheet). */
+    private class Sprites(val frames: List<List<Bitmap>>, val tailLights: List<Pair<Float, Float>?>, val stop: Bitmap?)
 
     companion object {
         /** Anime cadence: the whole scene (rider and backdrop) draws at this rate. */
@@ -514,7 +528,9 @@ internal class RoadScene(ctx: Context) : View(ctx) {
                 generateSequence(0) { it + 1 }.takeWhile { id(lean, it) != 0 }
                     .map { BitmapFactory.decodeResource(ctx.resources, id(lean, it)) }.toList()
             }.toList()
-            Sprites(frames, frames.map { tailLight(it[0]) }).also { cached = it }
+            val stopId = ctx.resources.getIdentifier("bike_sportstop_0_0", "drawable", ctx.packageName)
+            val stop = if (stopId != 0) BitmapFactory.decodeResource(ctx.resources, stopId) else null
+            Sprites(frames, frames.map { tailLight(it[0]) }, stop).also { cached = it }
         }
 
         /** Centre of the bright red tail light, as a 0..1 position in the frame; null if none. */
