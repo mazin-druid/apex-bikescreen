@@ -34,6 +34,7 @@ class BikeActivity : Activity() {
     private lateinit var appStageIcon: FrameLayout
     private lateinit var appStageName: TextView
     private lateinit var navCard: LinearLayout
+    private lateinit var navArrow: Icon
     private lateinit var navMain: TextView
     private lateinit var navSub: TextView
     private lateinit var song: TextView
@@ -125,10 +126,19 @@ class BikeActivity : Activity() {
         val shell = if (landscape) {
             LinearLayout(this).apply {
                 addView(dock, LinearLayout.LayoutParams(dp(104), -1))
+                // dashed road marking between the dock and the stage
+                addView(LaneLine(context, vertical = true), LinearLayout.LayoutParams(dp(3), -1).apply {
+                    setMargins(dp(6), dp(18), dp(6), dp(18))
+                })
                 addView(main, LinearLayout.LayoutParams(0, -1, 1f))
             }
         } else {
-            main.apply { addView(dock, LinearLayout.LayoutParams(-1, dp(96))) }
+            main.apply {
+                addView(LaneLine(context, vertical = false), LinearLayout.LayoutParams(-1, dp(3)).apply {
+                    setMargins(dp(18), dp(6), dp(18), dp(6))
+                })
+                addView(dock, LinearLayout.LayoutParams(-1, dp(96)))
+            }
         }
 
         setContentView(FrameLayout(this).apply {
@@ -160,14 +170,24 @@ class BikeActivity : Activity() {
     }
 
     private fun buildHome(): View {
-        navMain = text(if (landscape) 42f else 48f, Palette.INK, bold = true, lines = 2)
-        navSub = text(19f, 0xCC121416.toInt(), lines = 2)
-        navCard = card().apply {
+        // The road sign: drawn arrow on the left, distance in big numerals, the street underneath.
+        navArrow = Icon(this, "turn_straight").apply { tint = Palette.INK }
+        navMain = text(if (landscape) 54f else 64f, Palette.INK, bold = true, lines = 2).apply {
+            letterSpacing = -0.02f
+            includeFontPadding = false
+        }
+        navSub = text(21f, 0xCC121416.toInt(), lines = 3)
+        navCard = card(vertical = false).apply {
             gravity = Gravity.CENTER_VERTICAL
             background = rounded(Palette.SIGN, 8)
-            setPadding(dp(22), dp(18), dp(22), dp(18))
-            addView(navMain.apply { setPadding(0, 0, 0, dp(4)) })
-            addView(navSub)
+            setPadding(dp(14), dp(16), dp(22), dp(16))
+            addView(navArrow, LinearLayout.LayoutParams(dp(if (landscape) 104 else 120), -1))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(navMain)
+                addView(navSub.apply { setPadding(0, dp(4), 0, 0) })
+            }, LinearLayout.LayoutParams(0, -1, 1f).apply { leftMargin = dp(6) })
             onTap { if (BikeState.connected) openApp(PhoneListener.MAPS) }
         }
 
@@ -380,16 +400,36 @@ class BikeActivity : Activity() {
 
         if (!s.connected) {
             navCard.background = rounded(Palette.RAISED, 8)
+            navArrow.visibility = View.GONE
             navMain.setTextColor(Palette.TEXT)
             navSub.setTextColor(Palette.DIM)
+            navMain.textSize = 36f
             navMain.text = "Waiting for your phone"
             navSub.text = "On your main phone, open BikeScreen and tap Connect next to “${s.name.ifEmpty { "this phone" }}”."
         } else {
             navCard.background = rounded(Palette.SIGN, 8)
             navMain.setTextColor(Palette.INK)
             navSub.setTextColor(0xCC121416.toInt())
-            navMain.text = s.nav?.getOrNull(1)?.ifEmpty { null } ?: "No route"
-            navSub.text = s.nav?.getOrNull(2)?.ifEmpty { null } ?: "Tap to open Maps from your phone"
+            val nav = s.nav
+            if (nav == null) {
+                navArrow.visibility = View.GONE
+                navMain.textSize = 40f
+                navMain.text = "No route"
+                navSub.text = "Tap to open Maps from your phone"
+            } else {
+                val step = Maneuver.parse(nav.getOrElse(1) { "" }, nav.getOrElse(2) { "" })
+                navArrow.visibility = if (step.kind == Maneuver.Kind.NONE) View.GONE else View.VISIBLE
+                navArrow.kind = "turn_" + step.kind.name.lowercase()
+                if (step.distance.isNotEmpty()) {
+                    navMain.textSize = if (landscape) 54f else 64f
+                    navMain.text = step.distance
+                    navSub.text = step.instruction
+                } else {
+                    navMain.textSize = 34f
+                    navMain.text = step.instruction
+                    navSub.text = ""
+                }
+            }
         }
 
         song.text = s.media?.getOrNull(1)?.ifEmpty { null } ?: "Nothing playing"
