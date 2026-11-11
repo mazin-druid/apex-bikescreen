@@ -124,10 +124,14 @@ class MainLinkService : Service() {
     private fun watchSpeed() {
         if (!hasLocation()) return
         val lm = getSystemService(android.location.LocationManager::class.java)
+        // Standing still, GPS often sends fixes without a speed, or stops sending; either way it's 0,
+        // otherwise the bike keeps showing the last moving speed.
+        val stale = Runnable { if (!simulating) MainState.publish(Protocol.encode("S", 0)) }
         val listener = android.location.LocationListener { loc ->
-            if (!loc.hasSpeed() || simulating) return@LocationListener
-            val kmh = kotlin.math.round(loc.speed * 3.6f).toInt().coerceIn(0, 400)
+            if (simulating) return@LocationListener
+            val kmh = if (loc.hasSpeed()) kotlin.math.round(loc.speed * 3.6f).toInt().coerceIn(0, 400) else 0
             MainState.publish(Protocol.encode("S", kmh)) // unchanged values are dropped, so no spam
+            handler.removeCallbacks(stale); handler.postDelayed(stale, 5_000)
         }
         runCatching {
             lm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 1000L, 0f, listener, mainLooper)

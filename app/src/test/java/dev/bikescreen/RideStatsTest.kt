@@ -20,7 +20,7 @@ class RideStatsTest {
     @Test fun harshAccelerationCostsPointsAndResetsStreak() {
         val s = RideStats()
         ride(s, 10, 12, 14)
-        val e = s.update(34, 3000) // +20 km/h in one second
+        val e = s.update(44, 3000) // +32 km/h over the last 2 s (16 km/h per second)
         assertEquals(RideStats.Event.HARSH_ACCEL, e)
         assertEquals(95, s.smooth)
         assertEquals(0L, s.streakMs)
@@ -30,7 +30,7 @@ class RideStatsTest {
     @Test fun harshBrakingIsCaught() {
         val s = RideStats()
         ride(s, 50, 50)
-        assertEquals(RideStats.Event.HARSH_BRAKE, s.update(28, 2000)) // -22 km/h in one second
+        assertEquals(RideStats.Event.HARSH_BRAKE, s.update(10, 2000)) // -40 km/h over 2 s
     }
 
     @Test fun stoppingAndMovingOffAreEvents() {
@@ -43,9 +43,9 @@ class RideStatsTest {
     @Test fun smoothRidingEarnsPointsBack() {
         val s = RideStats()
         ride(s, 30, 30)
-        s.update(55, 2000) // harsh: 95
+        s.update(65, 2000) // +35 over 2 s: harsh → 95
         // 31 more seconds of steady riding → +1
-        for (t in 3..33) s.update(55, t * 1000L)
+        for (t in 3..33) s.update(65, t * 1000L)
         assertEquals(96, s.smooth)
     }
 

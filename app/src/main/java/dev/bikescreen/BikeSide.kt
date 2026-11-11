@@ -214,6 +214,7 @@ class BikeLinkService : Service() {
         outbox.clear()
         BikeState.connected = false
         BikeState.call = null // don't leave a stale call screen up
+        BikeState.speed = null // nor a speed from before the link dropped
         status("Waiting for your phone")
         startAdvertising()
     }

@@ -43,7 +43,11 @@ class RideStats(
             if (wasMoving || kmh >= MOVING_KMH) {
                 movingMs += step; streakMs += step; recoverMs += step
             }
-            val rate = (kmh - lastKmh) * 1000.0 / dt
+            // Measure change over ~2 s, not one sample: speed (GPS or Bluetooth) arrives unevenly,
+            // and single-sample jumps would count ordinary riding as "harsh".
+            val ref = history.lastOrNull { tMs - it.first >= WINDOW_MS } ?: history.first()
+            val span = (tMs - ref.first).coerceAtLeast(1)
+            val rate = (kmh - ref.second) * 1000.0 / span
             event = when {
                 fresh && rate > harshAccel -> Event.HARSH_ACCEL
                 fresh && rate < -harshBrake -> Event.HARSH_BRAKE
@@ -65,8 +69,13 @@ class RideStats(
         topKmh = max(topKmh, kmh)
         lastKmh = kmh
         lastT = tMs
+        if (event == Event.HARSH_ACCEL || event == Event.HARSH_BRAKE) history.clear() // don't count one moment twice
+        history.addLast(tMs to kmh)
+        while (history.size > 1 && tMs - history.first().first > 4_000) history.removeFirst()
         return event
     }
+
+    private val history = ArrayDeque<Pair<Long, Int>>()
 
     /** Short headline for the stop card, by how smooth the ride was. */
     fun verdict(): String = when {
@@ -80,6 +89,7 @@ class RideStats(
         const val MOVING_KMH = 5
         const val HARSH_COST = 5
         const val RECOVER_EVERY_MS = 30_000L
+        const val WINDOW_MS = 2_000L
     }
 }
 

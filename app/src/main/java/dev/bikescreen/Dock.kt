@@ -99,6 +99,7 @@ class BikeActivity : Activity() {
     private lateinit var smoothCaption: TextView
     private lateinit var speedLines: SpeedLines
     private lateinit var approachBar: View
+    private lateinit var roadScene: RoadScene
     private lateinit var stopCard: FrameLayout
     private lateinit var stopVerdict: TextView
     private lateinit var stopTop: TextView
@@ -262,14 +263,14 @@ class BikeActivity : Activity() {
             addView(batteryBike, LinearLayout.LayoutParams(-2, -2))
         }
         // The speed sits inside a cel-shaded gauge; the number gets a hard ink shadow like a title card.
-        speedView = text(if (landscape) 34f else 22f, Palette.TEXT, bold = true, lines = 1).apply {
+        speedView = text(if (landscape) 24f else 22f, Palette.TEXT, bold = true, lines = 1).apply {
             includeFontPadding = false
             letterSpacing = -0.02f
             gravity = Gravity.CENTER
             setShadowLayer(0.01f, dp(2).toFloat(), dp(3).toFloat(), 0xFF0A0B0D.toInt())
         }
         gauge = SpeedGauge(this)
-        smoothScore = text(if (landscape) 30f else 16f, Palette.GREEN, bold = true, lines = 1).apply {
+        smoothScore = text(16f, Palette.GREEN, bold = true, lines = 1).apply {
             setShadowLayer(0.01f, dp(2).toFloat(), dp(2).toFloat(), 0xFF0A0B0D.toInt())
         }
         smoothCaption = text(13f, Palette.DIM, lines = 1)
@@ -281,16 +282,16 @@ class BikeActivity : Activity() {
         navInstruction = text(22f, 0xDD0C0E11.toInt(), lines = 2)
         navCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            gravity = Gravity.TOP // text rides in the sky, above the road and rider
             background = keyBg(Palette.SIGN, 22)
             setPadding(dp(18), dp(16), dp(24), dp(16))
             addView(navArrow, LinearLayout.LayoutParams(dp(if (landscape) 96 else 112), -1))
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER_VERTICAL
+                gravity = Gravity.TOP // in the sky, clear of the road and the rider
                 addView(navDist)
                 addView(navInstruction.apply { setPadding(0, dp(2), 0, 0) })
-            }, LinearLayout.LayoutParams(0, -1, 1f).apply { leftMargin = dp(10) })
+            }, LinearLayout.LayoutParams(0, -1, 1f).apply { leftMargin = dp(10); rightMargin = dp(72) }) // clear of the Map pill
             onTap { if (BikeState.connected) openApp(PhoneListener.MAPS) }
         }
 
@@ -340,45 +341,42 @@ class BikeActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
                 addView(speedView, LinearLayout.LayoutParams(-2, -2))
-                addView(text(if (landscape) 11f else 9f, Palette.DIM, bold = true).apply { text = "km/h" })
+                addView(text(if (landscape) 11f else 9f, Palette.DIM, bold = true).apply { text = "km/h" },
+                    LinearLayout.LayoutParams(-2, -2)) // own width, or a 1-digit speed squeezes it to "k…"
             }, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
             minimumWidth = dp(size); minimumHeight = dp(size)
         }
 
+        // The gauge and smooth score ride on the hero's bottom-left; the rider stands above them.
+        val gaugeSize = if (landscape) 84 else 78
+        hero.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(cluster(gaugeSize), LinearLayout.LayoutParams(dp(gaugeSize), dp(gaugeSize)))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                background = rounded(0xE6121519.toInt(), 12)
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                addView(smoothScore); addView(smoothCaption)
+            }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+        }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
+            val m = dp(10); setMargins(m, m, m, m)
+        })
+        roadScene.floor = dp(gaugeSize + 14).toFloat()
+
         val body = if (landscape) {
-            // Two columns: the hero gets full height on the left; glanceable things on the right.
+            // Two columns: the hero gets full height on the left; music and apps on the right.
             LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(dp(12), dp(2), dp(12), dp(12))
                 addView(hero, LinearLayout.LayoutParams(0, -1, 1.7f).apply { rightMargin = dp(12) })
                 addView(LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
-                    addView(LinearLayout(context).apply {
-                        gravity = Gravity.CENTER_VERTICAL
-                        addView(cluster(100), LinearLayout.LayoutParams(dp(100), dp(100)))
-                        addView(LinearLayout(context).apply {
-                            orientation = LinearLayout.VERTICAL
-                            addView(smoothScore); addView(smoothCaption)
-                        }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(14) })
-                    }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
-                    addView(nowPlaying, LinearLayout.LayoutParams(-1, mediaHeight).apply { bottomMargin = dp(8) })
-                    addView(pinnedStrip, LinearLayout.LayoutParams(-1, 0, 1f))
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(nowPlaying, LinearLayout.LayoutParams(-1, mediaHeight).apply { bottomMargin = dp(10) })
+                    addView(pinnedStrip, LinearLayout.LayoutParams(-1, -2))
                 }, LinearLayout.LayoutParams(0, -1, 1f))
             }
         } else {
-            // Portrait: the hero takes all the height it can; the gauge and smooth score ride on it.
-            hero.addView(LinearLayout(this).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                addView(cluster(78), LinearLayout.LayoutParams(dp(78), dp(78)))
-                addView(LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    background = rounded(0xE6121519.toInt(), 12)
-                    setPadding(dp(10), dp(4), dp(10), dp(4))
-                    addView(smoothScore); addView(smoothCaption)
-                }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
-            }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
-                val m = dp(10); setMargins(m, m, m, m)
-            })
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), dp(2), dp(12), dp(12))
@@ -716,13 +714,16 @@ class BikeActivity : Activity() {
             return
         }
         if (m > maneuverMax) maneuverMax = m
-        approachBar.visibility = View.VISIBLE
+        approachBar.visibility = View.GONE // the road scene shows the approach now
+        roadScene.kind = step.kind
+        roadScene.approach = (1 - m / maneuverMax).toFloat().coerceIn(0f, 1f)
         approachBar.animate().scaleX((1 - m / maneuverMax).toFloat().coerceIn(0.02f, 1f))
             .setDuration(450).setInterpolator(Motion.arrive).start()
         if (m <= 80) startPulse() else stopPulse()
     }
 
     private fun clearTurn() {
+        if (::roadScene.isInitialized) { roadScene.kind = Maneuver.Kind.NONE; roadScene.approach = 0f }
         lastManeuver = null
         approachBar.visibility = View.GONE
         stopPulse()
@@ -777,6 +778,8 @@ class BikeActivity : Activity() {
             elevation = dp(4).toFloat()
         }
         return FrameLayout(this).apply {
+            roadScene = RoadScene(context)
+            addView(roadScene, FrameLayout.LayoutParams(-1, -1))
             addView(navCard, FrameLayout.LayoutParams(-1, -1))
             // approach bar: fills as the turn gets closer
             approachBar = View(context).apply {
@@ -927,8 +930,9 @@ class BikeActivity : Activity() {
             }
 
         // Portrait: one row of 5 (3 pins + All apps + Phone screen). Landscape: rows of 3.
-        val columns = if (landscape) 3 else 5
-        val pins = BikeState.catalog.pins.mapNotNull { BikeState.catalog.apps[it] }.take(if (landscape) 7 else 3)
+        // landscape: two rows of 4 always fit under the music card
+        val columns = if (landscape) 4 else 5
+        val pins = BikeState.catalog.pins.mapNotNull { BikeState.catalog.apps[it] }.take(if (landscape) 6 else 3)
         val cells = ArrayList<View>()
         pins.forEach { app ->
             cells += cell(appIcon(app), app.label, { openApp(app.pkg) }, {
@@ -988,32 +992,40 @@ class BikeActivity : Activity() {
         if (!s.connected) {
             clearTurn()
             navCard.background = keyBg(Palette.RAISED, 22)
+            roadScene.visibility = View.GONE
             navArrow.visibility = View.GONE
             navDist.setTextColor(Palette.TEXT); navInstruction.setTextColor(Palette.DIM)
+            navDist.maxLines = 2
             navDist.textSize = 30f
             navDist.text = "Waiting for your phone"
             navInstruction.text = "Open BikeScreen on your main phone and tap Connect."
         } else {
-            navCard.background = keyBg(Palette.SIGN, 22)
-            navDist.setTextColor(Palette.INK); navInstruction.setTextColor(0xDD0C0E11.toInt())
+            // the road scene is the backdrop; text sits in its sky in bold white with hard shadows
+            navCard.background = null
+            roadScene.visibility = View.VISIBLE
+            navDist.setTextColor(Palette.TEXT); navInstruction.setTextColor(0xE6ECEEF0.toInt())
+            navArrow.tint = Palette.TEXT
             val nav = s.nav
             if (nav == null) {
                 clearTurn()
                 navArrow.visibility = View.GONE
+                navDist.maxLines = 1
                 navDist.textSize = 34f
                 navDist.text = "Ready to ride"
                 navInstruction.text = "Tap to open Maps, or pick an app below"
             } else {
                 val step = Maneuver.parse(nav.getOrElse(1) { "" }, nav.getOrElse(2) { "" })
                 animateTurn(step)
-                navArrow.visibility = if (step.kind == Maneuver.Kind.NONE) View.GONE else View.VISIBLE
+                navArrow.visibility = View.GONE // the road bends and the roadside chevron shows the way
                 navArrow.kind = "turn_" + step.kind.name.lowercase()
                 if (step.distance.isNotEmpty()) {
-                    navDist.textSize = if (landscape) 60f else 70f
+                    navDist.maxLines = 1
+                    navDist.textSize = if (landscape) 52f else 60f
                     navDist.text = step.distance
                     navInstruction.text = step.instruction
                 } else {
-                    navDist.textSize = 32f
+                    navDist.maxLines = 2 // long street names wrap instead of running under the pill
+                    navDist.textSize = 30f
                     navDist.text = step.instruction
                     navInstruction.text = ""
                 }
@@ -1051,6 +1063,7 @@ class BikeActivity : Activity() {
         // number only: the gauge itself carries "km/h"
         speedView.text = kmh?.toString() ?: "0"
         gauge.setSpeed(kmh, profile.gaugeMax)
+        roadScene.speed = ((kmh ?: 0).toFloat() / profile.gaugeMax).coerceIn(0f, 1f)
         // speed lines grow with speed (as a share of this bike's range), only while actually moving
         speedLines.setIntensity(if (kmh != null && kmh >= RideStats.MOVING_KMH && openPkg == null) kmh.toFloat() / profile.gaugeMax * 0.9f else 0f)
         speedView.setTextColor(if (kmh == null) Palette.DIM else Palette.TEXT) // dim 0 until GPS has a fix
