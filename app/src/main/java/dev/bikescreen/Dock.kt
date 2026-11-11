@@ -52,6 +52,8 @@ class BikeActivity : Activity() {
 
     // live map on the home screen (Map / Turns toggle)
     private var mapMode = false
+    /** Gauge + smooth score riding on the road scene; hidden over the live map. */
+    private var gaugeOverlay: View? = null
     private lateinit var mapHolder: FrameLayout
     private lateinit var stageCell: FrameLayout
     private lateinit var turnChip: LinearLayout
@@ -424,6 +426,7 @@ class BikeActivity : Activity() {
         // The gauge and smooth score ride on the hero's bottom-left; the rider stands above them.
         val gaugeSize = if (landscape) 84 else 78
         hero.addView(LinearLayout(this).apply {
+            gaugeOverlay = this
             gravity = Gravity.CENTER_VERTICAL
             addView(cluster(gaugeSize), LinearLayout.LayoutParams(dp(gaugeSize), dp(gaugeSize)))
             addView(LinearLayout(context).apply {
@@ -1045,6 +1048,7 @@ class BikeActivity : Activity() {
         mapHolder.visibility = if (mapOnHome) View.VISIBLE else View.GONE
         navCard.visibility = if (mapOnHome) View.INVISIBLE else View.VISIBLE
         mapToggle.visibility = if (s.connected && s.projection != null) View.VISIBLE else View.GONE
+        gaugeOverlay?.visibility = if (mapMode) View.GONE else View.VISIBLE
         mapToggle.text = if (mapMode) "Turns" else "Map"
         appStage.visibility = if (openPkg != null && !live) View.VISIBLE else View.GONE
         appStageNote.text = if (s.projection == null)
@@ -1073,7 +1077,9 @@ class BikeActivity : Activity() {
             // the road scene is the backdrop; text sits in its sky over a soft shade so it always reads
             navCard.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                 intArrayOf(0xB3000000.toInt(), 0x66000000, 0x00000000, 0x00000000))
-            roadScene.visibility = View.VISIBLE
+            // on the live map the scene is covered: hide it (it stops drawing, saving battery) and the
+            // gauge overlay with it, so nothing sits on top of the map
+            roadScene.visibility = if (mapMode) View.GONE else View.VISIBLE
             navDist.setTextColor(Palette.TEXT); navInstruction.setTextColor(0xE6ECEEF0.toInt())
             navArrow.tint = Palette.TEXT
             val nav = s.nav

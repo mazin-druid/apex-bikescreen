@@ -82,6 +82,12 @@ internal class RoadScene(ctx: Context) : View(ctx) {
     private var light = Daylight.DUSK
     private var lightAt = 0L
 
+    /** Hidden (e.g. under the live map) it stops drawing; shown again, it picks up where it was. */
+    override fun onVisibilityChanged(changed: View, visibility: Int) {
+        super.onVisibilityChanged(changed, visibility)
+        if (visibility == VISIBLE) { last = 0L; postInvalidateOnAnimation() }
+    }
+
     override fun onAttachedToWindow() {
         super.onAttachedToWindow(); last = 0L; lightAt = 0L; postInvalidateOnAnimation()
     }
@@ -121,18 +127,18 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         val leanShare = (lean / MAX_LEAN).coerceIn(-1f, 1f)
 
         // The bike and the road get separate cameras so the horizon (the road ahead) never leaves:
-        // - coming down to the helmet, the bike grows and sinks until only helmet and shoulders show
-        //   at the bottom, with the road ahead over them;
+        // - as speed builds the camera closes in: the bike grows, always WHOLE (standing on its tyre
+        //   just above the gauge, never cropped), with the road ahead over the rider's helmet;
         // - leaning, we look over the inside shoulder: the bike slides to the outside of the frame
         //   and the road pans so the corner opens up on the inside.
-        val k = 1f + cam * 1.1f                                  // bike size
+        val k = 1f + cam * 0.9f                                  // bike size
         val bikeH = SPRITE_UNITS * s * k
-        val helmetTop = (by - SPRITE_UNITS * s) + (h * 0.60f - (by - SPRITE_UNITS * s)) * cam
-        val contactY = helmetTop + bikeH
+        val contactY = by
+        val helmetTop = contactY - bikeH
         val roll = (-lean * ROLL).coerceIn(-MAX_ROLL, MAX_ROLL)
         // lean right → the rider's body sits on the left and the corner opens on the right. A leaning
         // bike's body is well to the side of its tyre, so place the tyre such that the BODY lands there
-        val bodyX = w / 2f - leanShare * w * 0.20f
+        val bodyX = w / 2f - leanShare * w * 0.18f
         val bx = bodyX - sin(Math.toRadians((lean + roll).toDouble())).toFloat() * bikeH * 0.5f
         // roll about the middle of the part of the bike that's on screen, so the bike stays where
         // it's put instead of swinging across the frame
