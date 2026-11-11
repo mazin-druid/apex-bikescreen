@@ -1,6 +1,8 @@
 package dev.bikescreen
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Paint
@@ -70,6 +72,7 @@ internal class RoadScene(ctx: Context) : View(ctx) {
     }
     private val path = Path()
     private val box = RectF()
+    private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private var scroll = 0f
     private var bend = 0f
     private var lean = 0f
@@ -182,10 +185,7 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         // the bike: ground shadow stays flat, everything else leans
         p.color = if (light == Daylight.DAY) 0x88000000.toInt() else 0x66000000
         c.drawOval(bx - 30 * s + lean * 0.6f * s, by - 3 * s, bx + 30 * s + lean * 0.6f * s, by + 4 * s, p)
-        c.save()
-        c.translate(bx, by); c.rotate(lean); c.scale(s, s)
-        drawRider(c)
-        c.restore()
+        drawBike(c, bx, by, s)
 
         c.restore()
         postInvalidateOnAnimation()
@@ -341,210 +341,58 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         ink.color = INK
     }
 
-    // -------------------------------------------------------------- rider
+    // -------------------------------------------------------------- bike
 
     /**
-     * An original sport-bike rider seen from behind in a racing tuck, drawn in unit space (origin at
-     * the rear tyre's contact patch, y up is negative, ~125 units tall). Each part is cel-shaded:
-     * flat base, a hard shadow band on the side away from the light, an ink outline, and a rim of
-     * the scene's light along its upper-left edge. Black and orange leathers, black helmet with an
-     * orange stripe, charcoal bike with an under-tail LED and a side exhaust.
+     * The hand-painted bike: pick the painted frame nearest the lean (frames are 15° apart), then
+     * tilt the last few degrees so the lean still moves smoothly between frames. After dark the
+     * tail light throws a red glow.
      */
-    private fun drawRider(c: Canvas) {
-        val side = if (lean < 0) -1f else 1f // inside of the turn
-        val hang = (abs(lean) / MAX_LEAN).coerceIn(0f, 1f) // how far the rider hangs off
-        ink.strokeWidth = 1.1f
-        val leather = 0xFF1C1E23.toInt(); val leatherShade = 0xFF0F1013.toInt()
-        val orange = 0xFFFF7A1A.toInt(); val orangeShade = 0xFFC2530A.toInt()
-
-        // --- front of the bike, mostly hidden: clip-ons, bar ends, mirrors
-        for (sd in intArrayOf(-1, 1)) {
-            ink.color = 0xFF2A2D33.toInt(); ink.strokeWidth = 2.4f
-            c.drawLine(sd * 24f, -77f, sd * 39f, -79f, ink)
-            ink.color = INK; ink.strokeWidth = 1.1f
-            p.color = 0xFFB9C0C8.toInt(); c.drawCircle(sd * 40f, -79f, 1.8f, p)
-            ink.color = 0xFF2A2D33.toInt(); ink.strokeWidth = 1.6f
-            c.drawLine(sd * 30f, -84f, sd * 37f, -90f, ink) // mirror stalk
-            ink.color = INK; ink.strokeWidth = 1.1f
-            box.set(if (sd < 0) -47f else 33f, -95f, if (sd < 0) -33f else 47f, -87f)
-            p.color = 0xFF1E2025.toInt(); c.drawOval(box, p)
-            box.inset(1.6f, 1.6f)
-            p.color = if (light == Daylight.DAY) 0xFF8FA9C4.toInt() else 0xFF3A4458.toInt(); c.drawOval(box, p)
-            box.inset(-1.6f, -1.6f); c.drawOval(box, ink)
-        }
-
+    private fun drawBike(c: Canvas, bx: Float, by: Float, s: Float) {
+        val set = sprites(context)
+        val i = Math.round((lean + 45f) / 15f).coerceIn(0, set.frames.size - 1)
+        val rest = lean - (i - 3) * 15f
+        val b = set.frames[i]
+        val hgt = 132 * s; val wid = hgt * b.width / b.height
         c.save()
-        c.translate(side * hang * 4f, 0f) // upper body shifts to the inside of the turn
-
-        // --- arms (behind the back, reaching forward to the bars)
-        for (sd in intArrayOf(-1, 1)) {
-            // limbs as rounded tubes: an ink tube, the leather inside it, a sheen along the top
-            path2.reset()
-            path2.moveTo(sd * 20f, -98f); path2.quadTo(sd * 30f, -97f, sd * 34f, -90f); path2.quadTo(sd * 34f, -84f, sd * 32f, -79f)
-            ink.strokeWidth = 9.5f; c.drawPath(path2, ink)
-            ink.color = leather; ink.strokeWidth = 7.3f; c.drawPath(path2, ink)
-            ink.color = 0xFF3A3F48.toInt(); ink.strokeWidth = 1.4f
-            c.save(); c.translate(-sd * 1.6f, -1.6f); c.drawPath(path2, ink); c.restore()
-            ink.color = INK; ink.strokeWidth = 1.1f
-            shape { addOval(sd * 34f - 3.6f, -93.5f, sd * 34f + 3.6f, -87f, Path.Direction.CW) }
-            part(c, orange, orangeShade, sd * 34f + 1f) // elbow armour
-            // glove on the grip
-            shape { addRoundRect(if (sd < 0) -37f else 27f, -83f, if (sd < 0) -27f else 37f, -74f, 3f, 3f, Path.Direction.CW) }
-            part(c, 0xFF121316.toInt(), 0xFF08090A.toInt(), if (sd < 0) 99f else 32f)
-            p.color = orange
-            c.drawRect(if (sd < 0) -36f else 28f, -83f, if (sd < 0) -28f else 36f, -81f, p) // knuckle guard
+        c.translate(bx, by); c.rotate(rest)
+        box.set(-wid / 2, -hgt, wid / 2, 0f)
+        c.drawBitmap(b, null, box, bmpPaint)
+        if (light != Daylight.DAY) set.tailLights[i]?.let { (fx, fy) ->
+            val x = box.left + fx * wid; val y = box.top + fy * hgt; val r = 30 * s
+            p.shader = RadialGradient(x, y, r, 0x88FF2B3A.toInt(), 0x00FF2B3A, CLAMP)
+            c.drawCircle(x, y, r, p); p.shader = null
         }
-
-        // --- helmet: tucked down, its lower half behind the back
-        shape { addOval(-12.5f, -125f, 12.5f, -98f, Path.Direction.CW) }
-        part(c, 0xFF15161A.toInt(), 0xFF09090B.toInt(), 4f, rim = true)
-        c.save(); c.clipPath(path)
-        p.color = orange; c.drawRect(-2.8f, -126f, 2.8f, -96f, p)
-        p.color = 0xFFECEEF0.toInt()
-        c.drawRect(-4.6f, -126f, -3.6f, -96f, p); c.drawRect(3.6f, -126f, 4.6f, -96f, p)
-        p.shader = RadialGradient(-5f, -118f, 8f, 0xBBFFFFFF.toInt(), 0x00FFFFFF, CLAMP) // airbrushed gloss
-        c.drawRect(-13f, -126f, 13f, -96f, p); p.shader = null
         c.restore()
-        c.drawPath(path, ink)
-        shape { moveTo(-8f, -122f); quadTo(0f, -127f, 8f, -122f); lineTo(7f, -119f); quadTo(0f, -123f, -7f, -119f); close() }
-        part(c, 0xFF2A2D33.toInt(), 0xFF1A1C20.toInt(), 3f) // rear spoiler
-
-        c.restore() // legs stay with the bike
-
-        // --- legs: thigh out to the knee, shin down to the boot on the peg; inside knee out on a lean
-        for (sd in intArrayOf(-1, 1)) {
-            val out = if (sd.toFloat() == side) hang * 9f else 0f
-            val kx = sd * (25f + out); val ky = -60f + out * 0.35f
-            shape {
-                moveTo(sd * 8f, -67f); lineTo(sd * 21f, -67f); lineTo(kx + sd * 2f, ky - 1f)
-                lineTo(kx, ky + 8f); lineTo(sd * 22f, -42f); lineTo(sd * 15f, -42f)
-                lineTo(sd * 17f, -52f); lineTo(sd * 12f, -58f); close()
-            }
-            part(c, leather, leatherShade, if (sd < 0) 99f else 18f)
-            // white thigh stripe
-            ink.color = 0xFFDADDE2.toInt(); ink.strokeWidth = 1.2f
-            c.drawLine(sd * 14f, -66f, kx, ky - 1f, ink)
-            ink.color = INK; ink.strokeWidth = 1.1f
-            // knee slider puck
-            shape { addRoundRect(kx - 3.2f, ky - 4f, kx + 3.2f, ky + 2.5f, 1.6f, 1.6f, Path.Direction.CW) }
-            part(c, 0xFFE3E6EA.toInt(), 0xFFAEB4BB.toInt(), kx + 0.8f)
-            // boot
-            shape { addRoundRect(sd * (if (sd < 0) 23.5f else 14f), -46f, sd * (if (sd < 0) 14f else 23.5f), -36.5f, 2.2f, 2.2f, Path.Direction.CW) }
-            part(c, 0xFF0F1012.toInt(), 0xFF070708.toInt(), 99f)
-            p.color = 0xFFDADDE2.toInt()
-            c.drawRect(if (sd < 0) -22f else 15.5f, -41.5f, if (sd < 0) -15.5f else 22f, -40.3f, p)
-        }
-
-        c.save()
-        c.translate(side * hang * 4f, 0f)
-        // --- back: shoulders to hips in a tuck, with the aero hump and stretch panels
-        shape {
-            // broad shoulders tapering to the waist, hips flaring onto the seat
-            moveTo(-16f, -64f)
-            quadTo(-19f, -69f, -15.5f, -76f)
-            cubicTo(-20f, -84f, -26f, -92f, -24f, -100f)
-            quadTo(0f, -108f, 24f, -100f)
-            cubicTo(26f, -92f, 20f, -84f, 15.5f, -76f)
-            quadTo(19f, -69f, 16f, -64f)
-            quadTo(0f, -61f, -16f, -64f); close()
-        }
-        part(c, leather, leatherShade, 5f, rim = true)
-        c.save(); c.clipPath(path)
-        // orange shoulder panels and a white spine stripe
-        p.color = orange
-        shapeTo { moveTo(-26f, -101f); quadTo(-16f, -106f, -10f, -105f); lineTo(-13f, -92f); quadTo(-21f, -91f, -27f, -93f); close() }
-        c.drawPath(path2, p)
-        shapeTo { moveTo(26f, -101f); quadTo(16f, -106f, 10f, -105f); lineTo(13f, -92f); quadTo(21f, -91f, 27f, -93f); close() }
-        p.color = orangeShade; c.drawPath(path2, p)
-        // stretch panel on the lower back
-        ink.color = 0xFF30343B.toInt(); ink.strokeWidth = 0.8f
-        for (i in 0 until 4) {
-            val yy = -72f - i * 3f
-            path2.reset(); path2.moveTo(-11f, yy); path2.quadTo(0f, yy - 2.2f, 11f, yy); c.drawPath(path2, ink)
-        }
-        ink.color = 0xFF30343B.toInt(); ink.strokeWidth = 0.6f
-        c.drawLine(0f, -84f, 0f, -64f, ink)
-        ink.color = INK; ink.strokeWidth = 1.1f
-        c.restore()
-        c.drawPath(path, ink)
-        // aero hump
-        shape { moveTo(-8f, -90f); cubicTo(-9f, -105f, 9f, -105f, 8f, -90f); quadTo(0f, -86f, -8f, -90f); close() }
-        part(c, 0xFF2A2D33.toInt(), 0xFF191B1F.toInt(), 2f, rim = true)
-        c.restore()
-
-        // --- rear tyre with tread scrolling
-        shape { addRoundRect(-10f, -36f, 10f, 0f, 9f, 9f, Path.Direction.CW) }
-        part(c, 0xFF15161A.toInt(), 0xFF0B0C0E.toInt(), 3f)
-        c.save(); c.clipPath(path)
-        p.color = 0xFF26282D.toInt()
-        for (i in 0 until 6) { val ty = -36f + ((i / 6f + scroll * 4f) % 1f) * 36f; c.drawRect(-7f, ty, 7f, ty + 1.3f, p) }
-        p.color = 0x44FFFFFF; c.drawRect(-7.5f, -30f, -6.3f, -6f, p) // sidewall sheen
-        c.restore()
-        c.drawPath(path, ink)
-        // hugger
-        shape { addRoundRect(-11.5f, -40f, 11.5f, -31f, 4f, 4f, Path.Direction.CW) }
-        part(c, 0xFF23262C.toInt(), 0xFF16181C.toInt(), 3f)
-
-        // --- side exhaust: we see its round outlet end-on
-        shape { addRoundRect(14f, -48f, 25f, -30f, 5f, 5f, Path.Direction.CW) }
-        part(c, 0xFF8A9098.toInt(), 0xFF5A6068.toInt(), 21.5f)
-        p.color = 0xCCFFFFFF.toInt(); c.drawRect(16f, -45.5f, 17f, -36f, p)
-        shape { addOval(14.6f, -37.5f, 24.4f, -29.5f, Path.Direction.CW) }
-        part(c, 0xFF2B2E34.toInt(), 0xFF1C1E22.toInt(), 99f)
-        p.color = 0xFF0B0B0C.toInt(); c.drawOval(16.6f, -35.8f, 22.4f, -31.2f, p)
-
-        // --- tail tidy: number plate and indicators
-        p.color = 0xFF1A1C20.toInt(); c.drawRect(-1.5f, -49f, 1.5f, -44f, p)
-        shape { addRect(-10f, -46f, 10f, -37f, Path.Direction.CW) }
-        part(c, 0xFFE9ECEF.toInt(), 0xFFC4C9CF.toInt(), 5f)
-        p.color = INK
-        for (i in 0 until 5) c.drawRect(-8f + i * 3.4f, -44f, -6f + i * 3.4f, -39.5f, p)
-        for (sd in intArrayOf(-1, 1)) {
-            ink.strokeWidth = 1.3f; c.drawLine(sd * 8f, -47.5f, sd * 16f, -48.5f, ink); ink.strokeWidth = 1.1f
-            p.color = 0xFFFFA000.toInt(); c.drawOval(sd * 18f - 2.4f, -50f, sd * 18f + 2.4f, -47f, p)
-        }
-
-        // --- tail cowl with an under-tail LED and orange accent
-        shape { moveTo(-9f, -47f); lineTo(9f, -47f); lineTo(16f, -58f); quadTo(0f, -64f, -16f, -58f); close() }
-        part(c, 0xFF262A30.toInt(), 0xFF17191D.toInt(), 4f, rim = true)
-        ink.color = orange; ink.strokeWidth = 1.2f
-        path2.reset(); path2.moveTo(-15.5f, -58.5f); path2.quadTo(0f, -64.2f, 15.5f, -58.5f); c.drawPath(path2, ink)
-        // the tail light: bloom, then the bright V
-        ink.color = 0x66FF2B3A; ink.strokeWidth = 6.5f
-        path2.reset(); path2.moveTo(-11f, -54f); path2.lineTo(0f, -50.5f); path2.lineTo(11f, -54f); c.drawPath(path2, ink)
-        ink.color = 0xFFFF2B3A.toInt(); ink.strokeWidth = 2.4f; c.drawPath(path2, ink)
-        ink.color = 0xFFFFC2C7.toInt(); ink.strokeWidth = 0.8f; c.drawPath(path2, ink)
-        ink.color = INK; ink.strokeWidth = 1.1f
-        if (light != Daylight.DAY) { // the red glow throws light behind the bike after dark
-            p.shader = RadialGradient(0f, -52f, 34f, 0x66FF2B3A, 0x00FF2B3A, CLAMP)
-            c.drawCircle(0f, -52f, 34f, p); p.shader = null
-        }
     }
 
-    private val path2 = Path()
-    private inline fun shape(build: Path.() -> Unit) { path.reset(); path.build() }
-    private inline fun shapeTo(build: Path.() -> Unit) { path2.reset(); path2.build() }
-
-    /**
-     * Cel-shade the current [path]: flat base, hard shadow right of [shadeX] (light from the left),
-     * ink outline, and optionally a rim of the scene's light along the upper-left edge.
-     */
-    private fun part(c: Canvas, base: Int, shade: Int, shadeX: Float, rim: Boolean = false) {
-        p.color = base; c.drawPath(path, p)
-        c.save(); c.clipPath(path)
-        p.color = shade; c.drawRect(shadeX, -200f, 200f, 200f, p)
-        if (rim) { // the path shifted down-right, stroked: only its upper-left edge stays inside the clip
-            path.offset(1.4f, 1.6f)
-            ink.color = (light.rim and 0x00FFFFFFL or 0xCC000000L).c(); ink.strokeWidth = 1.6f
-            c.drawPath(path, ink)
-            ink.color = INK; ink.strokeWidth = 1.1f
-            path.offset(-1.4f, -1.6f)
-        }
-        c.restore()
-        c.drawPath(path, ink)
-    }
+    private class Sprites(val frames: List<Bitmap>, val tailLights: List<Pair<Float, Float>?>)
 
     companion object {
+        private var cached: Sprites? = null
+
+        /** Loaded once per process: 7 frames of ~1 MB each. */
+        private fun sprites(ctx: Context): Sprites = cached ?: run {
+            val ids = intArrayOf(R.drawable.bike_sport_0, R.drawable.bike_sport_1, R.drawable.bike_sport_2,
+                R.drawable.bike_sport_3, R.drawable.bike_sport_4, R.drawable.bike_sport_5, R.drawable.bike_sport_6)
+            val frames = ids.map { BitmapFactory.decodeResource(ctx.resources, it) }
+            Sprites(frames, frames.map(::tailLight)).also { cached = it }
+        }
+
+        /** Centre of the bright red tail light, as a 0..1 position in the frame; null if none. */
+        private fun tailLight(b: Bitmap): Pair<Float, Float>? {
+            val w = b.width; val px = IntArray(w * b.height)
+            b.getPixels(px, 0, w, 0, 0, w, b.height)
+            var sx = 0L; var sy = 0L; var n = 0
+            for (k in px.indices) {
+                val c = px[k]
+                if ((c ushr 24) > 200 && (c shr 16 and 255) > 190 && (c shr 8 and 255) < 70 && (c and 255) < 80) {
+                    sx += k % w; sy += k / w; n++
+                }
+            }
+            return if (n < 20) null else (sx.toFloat() / n / w) to (sy.toFloat() / n / b.height)
+        }
+
         /** Cinematic: the bike leans up to this many degrees… */
         const val MAX_LEAN = 34f
         /** …and the camera rolls this share of it the other way (≈15° of horizon tilt). */

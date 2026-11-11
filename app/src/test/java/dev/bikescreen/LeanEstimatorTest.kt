@@ -71,9 +71,28 @@ class LeanEstimatorTest {
         assertEquals(25f, e.lean, 1f)
     }
 
-    @Test fun nothingBeforeLevelling() {
+    @Test fun nothingWhileMovingBeforeLevelling() {
         val e = LeanEstimator()
-        e.onGyro(0f, 0f, -1f, dt, 20f)
+        run(e, 5f, 20f, floatArrayOf(0f, g, 0f), floatArrayOf(0f, 0f, -1f))
+        assertFalse(e.calibrated)
         assertEquals(0f, e.lean, 0f)
+    }
+
+    @Test fun levelsItselfAfterSittingStill() {
+        val e = LeanEstimator()
+        run(e, 1f, 0f, floatArrayOf(0f, g, 0f), floatArrayOf(0f, 0f, 0f))
+        assertFalse(e.calibrated) // not yet: needs 2 s
+        run(e, 1.5f, 0f, floatArrayOf(0f, g, 0f), floatArrayOf(0f, 0f, 0f))
+        assertTrue(e.calibrated)
+        // and then reads a tilt
+        val a = Math.toRadians(15.0)
+        run(e, 12f, 0f, floatArrayOf((-g * sin(a)).toFloat(), (g * cos(a)).toFloat(), 0f), floatArrayOf(0f, 0f, 0f))
+        assertEquals(15f, e.lean, 1f)
+    }
+
+    @Test fun aWobblingPhoneDoesNotLevelItself() {
+        val e = LeanEstimator()
+        run(e, 5f, 0f, floatArrayOf(0f, g, 0f), floatArrayOf(0.2f, 0f, 0f))
+        assertFalse(e.calibrated)
     }
 }

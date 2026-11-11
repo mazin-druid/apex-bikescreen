@@ -55,6 +55,7 @@
         <activity
             android:name=".BikeActivity"
             android:exported="false"
+            android:launchMode="singleTask"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
 
         <service android:name=".MainLinkService" android:exported="false"

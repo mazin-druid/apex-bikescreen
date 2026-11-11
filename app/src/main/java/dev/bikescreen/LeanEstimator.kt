@@ -33,6 +33,7 @@ class LeanEstimator {
     private var right = floatArrayOf(1f, 0f, 0f)
     private val acc = floatArrayOf(0f, G, 0f) // low-passed accelerometer
     private var accSeen = false
+    private var stillS = 0f
 
     /** "Up" as stored by [level], or null if never levelled. */
     val upVector: FloatArray? get() = if (calibrated) up.copyOf() else null
@@ -62,8 +63,16 @@ class LeanEstimator {
 
     /** One gyro sample (rad/s, phone frame), [dt] seconds since the last, [speedMs] from GPS. */
     fun onGyro(gx: Float, gy: Float, gz: Float, dt: Float, speedMs: Float) {
-        if (!calibrated || dt <= 0f || dt > 0.5f) return
+        if (dt <= 0f || dt > 0.5f) return
         val g = floatArrayOf(gx, gy, gz)
+        if (!calibrated) {
+            // Never levelled: the first time the bike sits still for a moment, take that as upright,
+            // so lean works out of the box. ("Level lean" redoes it properly, e.g. off the side stand.)
+            val still = speedMs < 1f && norm(g) < 0.05f && accSeen && abs(norm(acc) - G) < 0.4f
+            stillS = if (still) stillS + dt else 0f
+            if (stillS >= AUTO_LEVEL_S) { setUp(acc); lean = 0f }
+            return
+        }
         lean += Math.toDegrees(dot(g, fwd).toDouble()).toFloat() * dt // roll rate, right positive
         val anchor: Float? = if (speedMs > MOVING_MS) {
             // turning left (positive yaw about up) means leaning left (negative)
@@ -83,6 +92,8 @@ class LeanEstimator {
         const val MOVING_MS = 3f
         /** How hard the anchor pulls (per second); the gyro owns anything faster than ~2 s. */
         const val ANCHOR_PER_S = 0.6f
+        /** Seconds of stillness before a never-levelled phone levels itself. */
+        const val AUTO_LEVEL_S = 2f
 
         private fun dot(a: FloatArray, b: FloatArray) = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
         private fun norm(a: FloatArray) = sqrt(dot(a, a))

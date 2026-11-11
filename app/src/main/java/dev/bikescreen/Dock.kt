@@ -106,8 +106,10 @@ class BikeActivity : Activity() {
             if (e.sensor.type == android.hardware.Sensor.TYPE_ACCELEROMETER) { leanEst.onAccel(v[0], v[1], v[2]); return }
             val dt = if (lastGyroNs == 0L) 0f else (e.timestamp - lastGyroNs) / 1e9f
             lastGyroNs = e.timestamp
+            val was = leanEst.calibrated
             leanEst.onGyro(v[0], v[1], v[2], dt, (BikeState.speed ?: 0) / 3.6f)
             if (!leanEst.calibrated) return
+            if (!was) saveLevel() // it just levelled itself
             rideStats.lean(leanEst.lean)
             // a simulated lean from the main phone wins (bench testing)
             if (BikeState.lean == null && ::roadScene.isInitialized) roadScene.measuredLean = leanEst.lean
@@ -128,13 +130,14 @@ class BikeActivity : Activity() {
         val msg = when {
             rideStats.moving -> "Stop first, then level"
             !leanEst.level() -> "Hold the bike still and upright, then tap Level again"
-            else -> {
-                val u = leanEst.upVector!!
-                getSharedPreferences("bikescreen", MODE_PRIVATE).edit().putString("leanUp", u.joinToString(",")).apply()
-                "Level set: this is upright"
-            }
+            else -> { saveLevel(); "Level set: this is upright" }
         }
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun saveLevel() {
+        val u = leanEst.upVector ?: return
+        getSharedPreferences("bikescreen", MODE_PRIVATE).edit().putString("leanUp", u.joinToString(",")).apply()
     }
     private lateinit var gauge: SpeedGauge
     private lateinit var smoothScore: TextView
@@ -337,7 +340,7 @@ class BikeActivity : Activity() {
                 addView(navDist)
                 addView(navInstruction.apply { setPadding(0, dp(2), 0, 0) })
             }, LinearLayout.LayoutParams(0, -1, 1f).apply { leftMargin = dp(10); rightMargin = dp(72) }) // clear of the Map pill
-            onTap { if (BikeState.connected) openApp(PhoneListener.MAPS) }
+            // no tap here: the scene is to look at; Maps opens only from the Map button
         }
 
         // Proper media control: title + artist on the left, real prev / play-pause / next on the right.
@@ -1053,7 +1056,7 @@ class BikeActivity : Activity() {
                 navDist.maxLines = 1
                 navDist.textSize = 34f
                 navDist.text = "Ready to ride"
-                navInstruction.text = "Tap to open Maps, or pick an app below"
+                navInstruction.text = "Tap Map for the live map"
             } else {
                 val step = Maneuver.parse(nav.getOrElse(1) { "" }, nav.getOrElse(2) { "" })
                 animateTurn(step)
