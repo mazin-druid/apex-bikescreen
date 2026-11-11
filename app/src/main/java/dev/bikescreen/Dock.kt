@@ -433,6 +433,7 @@ class BikeActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 background = rounded(0xE6121519.toInt(), 12)
                 setPadding(dp(10), dp(4), dp(10), dp(4))
+                minimumWidth = dp(92) // room for "smooth" even when the score is short
                 addView(smoothScore); addView(smoothCaption)
             }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
         }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
