@@ -1,0 +1,467 @@
+package dev.bikescreen
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationManager
+import android.app.Service
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanSettings
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelUuid
+import android.os.SystemClock
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import android.telecom.TelecomManager
+import android.telephony.TelephonyCallback
+import android.telephony.TelephonyManager
+
+/**
+ * MAIN phone: finds bike screens, connects to the one you pick (or a paired one, automatically),
+ * writes updates to it and receives its button presses. Everything runs on the main thread.
+ */
+@SuppressLint("MissingPermission") // MainActivity requests permissions before starting this
+class MainLinkService : Service() {
+    private val handler = Handler(Looper.getMainLooper())
+    private lateinit var bt: BluetoothManager
+    private lateinit var saved: Saved
+    private var gatt: BluetoothGatt? = null
+    private var gattId: String? = null
+    private var stateChar: BluetoothGattCharacteristic? = null
+    private var payload = 20 // max bytes per write, grows after MTU exchange
+    private val queue = LinkedHashSet<Char>() // message types waiting to be sent
+    private var writing = false // Android allows one GATT operation at a time
+    private var retries = 0
+    private var scanning = false
+    private var telephony: TelephonyManager? = null
+    private var callWatcher: TelephonyCallback? = null
+
+    override fun onBind(intent: Intent?) = null
+
+    override fun onCreate() {
+        super.onCreate()
+        startForeground(1, serviceNotification("Starting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        MainState.running = true
+        bt = getSystemService(BluetoothManager::class.java)
+        saved = Saved(this)
+
+        MainState.onChange = { key -> queue.add(key); pump() }
+        MainState.connect = { id ->
+            saved.pause(id, false)
+            MainState.nearby[id]?.let { connect(it) }
+        }
+        MainState.disconnect = { id ->
+            saved.pause(id, true)
+            if (gattId == id) drop("Disconnected")
+        }
+        MainState.forget = { id -> forget(id) }
+        MainState.refreshScan = { updateScan() }
+
+        registerReceiver(btState, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
+        registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        watchCalls()
+        status("Looking for bike screens…")
+        updateScan()
+    }
+
+    override fun onDestroy() {
+        drop("Link is off")
+        stopScan()
+        handler.removeCallbacksAndMessages(null)
+        runCatching { unregisterReceiver(battery) }
+        runCatching { unregisterReceiver(btState) }
+        callWatcher?.let { telephony?.unregisterTelephonyCallback(it) }
+        MainState.apply {
+            running = false
+            onChange = null; connect = null; disconnect = null; forget = null; refreshScan = null
+            nearby.clear()
+            status = "Link is off"
+            changed()
+        }
+        super.onDestroy()
+    }
+
+    private fun status(text: String) {
+        MainState.status = text
+        MainState.changed()
+        getSystemService(NotificationManager::class.java).notify(1, serviceNotification(text))
+    }
+
+    // ---- finding bike screens ----
+
+    /** Search while not connected, or while the app is open (to keep the Nearby list fresh). */
+    private fun updateScan() = if (gatt == null || MainState.uiVisible) scan() else stopScan()
+
+    private fun scan() {
+        if (scanning) return
+        val scanner = bt.adapter?.takeIf { it.isEnabled }?.bluetoothLeScanner ?: return status("Bluetooth is off")
+        val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(Protocol.SERVICE)).build()
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build()
+        scanner.startScan(listOf(filter), settings, scanCallback)
+        scanning = true
+    }
+
+    private fun stopScan() {
+        if (!scanning) return
+        bt.adapter?.bluetoothLeScanner?.stopScan(scanCallback)
+        scanning = false
+    }
+
+    private val scanCallback = object : ScanCallback() {
+        override fun onScanResult(callbackType: Int, r: ScanResult) {
+            val data = r.scanRecord?.getManufacturerSpecificData(Protocol.MAKER) ?: return
+            if (data.size < Protocol.ID_BYTES) return
+            val id = data.copyOfRange(0, Protocol.ID_BYTES).joinToString("") { "%02x".format(it) }
+            val name = String(data, Protocol.ID_BYTES, data.size - Protocol.ID_BYTES, Charsets.UTF_8)
+                .ifBlank { "Bike screen" }
+            handler.post { seen(Screen(id, name, r.device, r.rssi, SystemClock.elapsedRealtime())) }
+        }
+
+        override fun onScanFailed(errorCode: Int) {
+            handler.post {
+                scanning = false
+                status("Search failed ($errorCode), retrying…")
+                handler.postDelayed({ updateScan() }, 5000)
+            }
+        }
+    }
+
+    private fun seen(s: Screen) {
+        val before = MainState.nearby[s.id]
+        MainState.nearby[s.id] = s
+        // redraw only when something visible changed, not on every radio packet
+        if (before == null || before.name != s.name || s.seenAt - before.seenAt > 2000) MainState.changed()
+        if (gatt == null && s.id in saved.all() && s.id !in saved.paused()) connect(s)
+    }
+
+    // ---- connecting ----
+
+    private fun connect(s: Screen) {
+        if (gatt != null) return
+        gattId = s.id
+        MainState.connectingId = s.id
+        status("Connecting to ${s.name}…")
+        val g = s.device.connectGatt(this, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        gatt = g
+        updateScan()
+        // never sit on "Connecting…": 30 s is enough for the pairing prompt
+        handler.postDelayed({ if (gatt === g && MainState.connectedId == null) drop("Couldn't connect. Try again.") }, 30_000)
+    }
+
+    /** Close the connection. Paired screens are picked up again automatically unless paused. */
+    private fun drop(why: String) {
+        val g = gatt ?: return
+        g.disconnect()
+        g.close()
+        gatt = null
+        gattId = null
+        stateChar = null
+        writing = false
+        retries = 0
+        MainState.connectedId = null
+        MainState.connectingId = null
+        status(why)
+        updateScan()
+    }
+
+    private fun forget(id: String): Boolean {
+        if (gattId == id) drop("Forgot screen")
+        val address = saved.all()[id]?.address ?: MainState.nearby[id]?.device?.address
+        saved.remove(id)
+        saved.pause(id, false)
+        MainState.changed()
+        // Android hides "unpair" from apps; this works on most phones, otherwise the UI sends you to settings.
+        return address != null && runCatching {
+            val d = bt.adapter.getRemoteDevice(address)
+            d.javaClass.getMethod("removeBond").invoke(d) as Boolean
+        }.getOrDefault(false)
+    }
+
+    private fun linked(g: BluetoothGatt) {
+        val id = gattId ?: return
+        val name = MainState.nearby[id]?.name ?: saved.all()[id]?.name ?: "Bike screen"
+        saved.put(id, name, g.device.address)
+        MainState.connectingId = null
+        MainState.connectedId = id
+        status("Connected to $name")
+        queue.addAll(MainState.latest.keys) // full snapshot
+        pump()
+        updateScan()
+    }
+
+    private val gattCallback = object : BluetoothGattCallback() {
+        override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            handler.post {
+                if (g !== gatt) return@post
+                if (newState == BluetoothProfile.STATE_CONNECTED) {
+                    if (!g.requestMtu(247)) g.discoverServices()
+                } else {
+                    drop("Lost connection, searching…")
+                }
+            }
+        }
+
+        override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
+            handler.post {
+                if (status == BluetoothGatt.GATT_SUCCESS) payload = mtu - 3
+                g.discoverServices()
+            }
+        }
+
+        override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            handler.post { if (g === gatt) subscribe(g) }
+        }
+
+        override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
+            handler.post {
+                if (g !== gatt) return@post
+                when {
+                    status == BluetoothGatt.GATT_SUCCESS -> { retries = 0; writing = false; linked(g) }
+                    // first time: both phones are showing the pairing code; retry once confirmed
+                    retries++ < 6 -> handler.postDelayed({ if (gatt === g) subscribe(g) }, 3000)
+                    else -> drop("Pairing didn't finish. Try again.")
+                }
+            }
+        }
+
+        override fun onCharacteristicWrite(g: BluetoothGatt, c: BluetoothGattCharacteristic, status: Int) {
+            handler.post { handler.removeCallbacks(unstick); writing = false; pump() }
+        }
+
+        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) =
+            command(value)
+
+        @Deprecated("Android 12 and older")
+        @Suppress("DEPRECATION")
+        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
+            if (Build.VERSION.SDK_INT < 33) command(c.value)
+        }
+    }
+
+    private fun command(value: ByteArray) {
+        val cmd = value.toString(Charsets.UTF_8)
+        if (cmd in Protocol.COMMANDS) handler.post { Commands.run(this, cmd) }
+    }
+
+    /** Ask for button presses. The link is encrypted, so the first time this triggers pairing. */
+    @Suppress("DEPRECATION")
+    private fun subscribe(g: BluetoothGatt) {
+        val service = g.getService(Protocol.SERVICE) ?: return drop("Not a bike screen")
+        val state = service.getCharacteristic(Protocol.STATE) ?: return drop("Not a bike screen")
+        val command = service.getCharacteristic(Protocol.COMMAND) ?: return drop("Not a bike screen")
+        val cccd = command.getDescriptor(Protocol.CCCD) ?: return drop("Not a bike screen")
+        stateChar = state
+        g.setCharacteristicNotification(command, true)
+        writing = true
+        val on = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+        if (Build.VERSION.SDK_INT >= 33) g.writeDescriptor(cccd, on) else { cccd.value = on; g.writeDescriptor(cccd) }
+    }
+
+    /** If Android never confirms a write, don't stay stuck forever. */
+    private val unstick = Runnable { writing = false; pump() }
+
+    /** Send the next waiting update, one at a time. */
+    @Suppress("DEPRECATION")
+    private fun pump() {
+        val g = gatt ?: return
+        val c = stateChar ?: return
+        if (writing || MainState.connectedId == null) return
+        val key = queue.firstOrNull() ?: return
+        queue.remove(key)
+        val msg = MainState.latest[key] ?: return pump()
+        val bytes = Protocol.fit(msg, payload)
+        val type = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+        writing = if (Build.VERSION.SDK_INT >= 33) {
+            g.writeCharacteristic(c, bytes, type) == BluetoothStatusCodes.SUCCESS
+        } else {
+            c.writeType = type
+            c.value = bytes
+            g.writeCharacteristic(c)
+        }
+        if (writing) handler.postDelayed(unstick, 3000)
+        else { queue.add(key); handler.postDelayed({ pump() }, 100) } // radio busy
+    }
+
+    // ---- phone events ----
+
+    /** Survive Bluetooth being switched off and on. */
+    private val btState = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            when (i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)) {
+                BluetoothAdapter.STATE_ON -> { status("Looking for bike screens…"); updateScan() }
+                BluetoothAdapter.STATE_TURNING_OFF, BluetoothAdapter.STATE_OFF -> {
+                    scanning = false
+                    MainState.nearby.clear()
+                    drop("Bluetooth is off")
+                    status("Bluetooth is off")
+                }
+            }
+        }
+    }
+
+    private val battery = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            val (pct, charging) = batteryOf(i)
+            MainState.publish(Protocol.encode("B", pct, if (charging) 1 else 0))
+        }
+    }
+
+    private fun watchCalls() {
+        if (checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) return
+        val tm = getSystemService(TelephonyManager::class.java)
+        val watcher = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+            override fun onCallStateChanged(state: Int) {
+                CallInfo.state = state
+                if (state == TelephonyManager.CALL_STATE_IDLE) CallInfo.name = ""
+                CallInfo.publish()
+            }
+        }
+        tm.registerTelephonyCallback(mainExecutor, watcher)
+        telephony = tm
+        callWatcher = watcher
+    }
+}
+
+/** Call state from the phone system + caller name from the dialer's notification. */
+object CallInfo {
+    var state = TelephonyManager.CALL_STATE_IDLE
+    var name = ""
+
+    fun publish() = MainState.publish(
+        when (state) {
+            TelephonyManager.CALL_STATE_RINGING -> Protocol.encode("C", name.ifEmpty { "Incoming call" }, "r")
+            TelephonyManager.CALL_STATE_OFFHOOK -> Protocol.encode("C", name.ifEmpty { "On call" }, "a")
+            else -> "c"
+        }
+    )
+}
+
+/** Button presses coming from the bike screen. */
+object Commands {
+    @Suppress("DEPRECATION") // acceptRingingCall/endCall still work with ANSWER_PHONE_CALLS
+    @SuppressLint("MissingPermission")
+    fun run(ctx: Context, cmd: String) {
+        val controller = PhoneListener.controller
+        val media = controller?.transportControls
+        when (cmd) {
+            "PLAY" -> if (controller?.playbackState?.state == PlaybackState.STATE_PLAYING) media?.pause() else media?.play()
+            "NEXT" -> media?.skipToNext()
+            "PREV" -> media?.skipToPrevious()
+            "VUP", "VDN" -> {
+                val stream = if (CallInfo.state == TelephonyManager.CALL_STATE_IDLE) AudioManager.STREAM_MUSIC
+                else AudioManager.STREAM_VOICE_CALL
+                val dir = if (cmd == "VUP") AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+                ctx.getSystemService(AudioManager::class.java).adjustStreamVolume(stream, dir, 0)
+            }
+            "ANS", "END" -> {
+                if (ctx.checkSelfPermission(Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) return
+                val telecom = ctx.getSystemService(TelecomManager::class.java)
+                if (cmd == "ANS") telecom.acceptRingingCall() else telecom.endCall()
+            }
+        }
+    }
+}
+
+/**
+ * MAIN phone: with notification access this can see every app's music session
+ * (Spotify, ReVanced, …), Google Maps' turn-by-turn notification and caller names.
+ */
+class PhoneListener : NotificationListenerService() {
+    companion object {
+        const val MAPS = "com.google.android.apps.maps"
+        var controller: MediaController? = null
+            private set
+    }
+
+    private lateinit var sessions: MediaSessionManager
+    private val component by lazy { ComponentName(this, PhoneListener::class.java) }
+
+    private val sessionsChanged = MediaSessionManager.OnActiveSessionsChangedListener { list ->
+        pick(list ?: emptyList())
+    }
+
+    private val mediaCallback = object : MediaController.Callback() {
+        override fun onMetadataChanged(metadata: MediaMetadata?) = publishMedia()
+        override fun onPlaybackStateChanged(state: PlaybackState?) = publishMedia()
+        override fun onSessionDestroyed() = pick(sessions.getActiveSessions(component))
+    }
+
+    override fun onListenerConnected() {
+        sessions = getSystemService(MediaSessionManager::class.java)
+        sessions.addOnActiveSessionsChangedListener(sessionsChanged, component)
+        pick(sessions.getActiveSessions(component))
+        activeNotifications?.forEach { onNotificationPosted(it) }
+    }
+
+    override fun onListenerDisconnected() {
+        if (::sessions.isInitialized) sessions.removeOnActiveSessionsChangedListener(sessionsChanged)
+        controller?.unregisterCallback(mediaCallback)
+        controller = null
+    }
+
+    /** Follow whichever app is playing (or the most recent one). */
+    private fun pick(list: List<MediaController>) {
+        val best = list.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING } ?: list.firstOrNull()
+        if (best?.sessionToken != controller?.sessionToken) {
+            controller?.unregisterCallback(mediaCallback)
+            controller = best
+            best?.registerCallback(mediaCallback)
+        }
+        publishMedia()
+    }
+
+    private fun publishMedia() {
+        val c = controller ?: return MainState.publish(Protocol.encode("M", "", "", 0))
+        val m = c.metadata
+        MainState.publish(
+            Protocol.encode(
+                "M",
+                m?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "",
+                m?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "",
+                if (c.playbackState?.state == PlaybackState.STATE_PLAYING) 1 else 0
+            )
+        )
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification) {
+        val n = sbn.notification
+        val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
+        val text = n.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
+        when {
+            sbn.packageName == MAPS && sbn.isOngoing -> MainState.publish(Protocol.encode("N", title, text))
+            n.category == Notification.CATEGORY_CALL && title.isNotEmpty() -> {
+                CallInfo.name = title
+                if (CallInfo.state != TelephonyManager.CALL_STATE_IDLE) CallInfo.publish()
+            }
+        }
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification) {
+        if (sbn.packageName == MAPS && sbn.isOngoing) MainState.publish("n")
+    }
+}

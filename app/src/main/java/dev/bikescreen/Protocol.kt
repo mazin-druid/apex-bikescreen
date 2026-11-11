@@ -1,0 +1,160 @@
+package dev.bikescreen
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.bluetooth.BluetoothDevice
+import android.content.Context
+import android.content.Intent
+import android.os.BatteryManager
+import java.util.UUID
+
+/**
+ * Everything both phones agree on.
+ *
+ * The BIKE phone is the Bluetooth server: it announces itself (with a stable id + its name),
+ * and the MAIN phone lists nearby screens and connects to the one you pick.
+ *
+ * Main -> bike (write to STATE):
+ *   M|title|artist|1   music (last field 1 = playing)
+ *   N|line1|line2      Google Maps instruction     n = navigation ended
+ *   C|name|r           call ringing   C|name|a = call active   c = no call
+ *   B|85|1             main phone battery % | charging (1/0)
+ * Bike -> main (notify on COMMAND): one of COMMANDS.
+ */
+object Protocol {
+    val SERVICE: UUID = UUID.fromString("6b1e0001-4f3a-4c8e-9a51-2d6f1b7c0a01")
+    val STATE: UUID = UUID.fromString("6b1e0002-4f3a-4c8e-9a51-2d6f1b7c0a01")
+    val COMMAND: UUID = UUID.fromString("6b1e0003-4f3a-4c8e-9a51-2d6f1b7c0a01")
+    val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+
+    /** Bluetooth "no company" id: our announcement carries 6 id bytes + the screen's name. */
+    const val MAKER = 0xFFFF
+    const val ID_BYTES = 6
+    const val NAME_BYTES = 15
+
+    val COMMANDS = setOf("PLAY", "NEXT", "PREV", "VUP", "VDN", "ANS", "END")
+
+    fun encode(vararg parts: Any): String =
+        parts.joinToString("|") { it.toString().replace('|', '/').take(80) }
+
+    fun decode(msg: String): List<String> = msg.split('|')
+
+    /** Shorten a message until it fits one BLE packet. */
+    fun fit(msg: String, maxBytes: Int): ByteArray {
+        var s = msg
+        var bytes = s.toByteArray(Charsets.UTF_8)
+        while (bytes.size > maxBytes) {
+            s = s.dropLast(1)
+            bytes = s.toByteArray(Charsets.UTF_8)
+        }
+        return bytes
+    }
+}
+
+/** Battery % and charging flag from an ACTION_BATTERY_CHANGED intent. */
+fun batteryOf(i: Intent): Pair<Int, Boolean> {
+    val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+    val pct = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0) * 100 / scale
+    return pct to (i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0)
+}
+
+/** A bike screen the main phone has seen announcing itself. */
+data class Screen(val id: String, val name: String, val device: BluetoothDevice, val rssi: Int, val seenAt: Long)
+
+/** Bike screens the main phone has paired with, kept across restarts. */
+class Saved(ctx: Context) {
+    data class Entry(val name: String, val address: String)
+
+    private val prefs = ctx.getSharedPreferences("bikescreen", Context.MODE_PRIVATE)
+
+    fun all(): Map<String, Entry> = prefs.getStringSet("saved", emptySet())!!.mapNotNull {
+        val p = it.split('|')
+        if (p.size == 3) p[0] to Entry(p[1], p[2]) else null
+    }.toMap()
+
+    fun put(id: String, name: String, address: String) = write(all() + (id to Entry(name.replace('|', '/'), address)))
+    fun remove(id: String) = write(all() - id)
+
+    private fun write(m: Map<String, Entry>) =
+        prefs.edit().putStringSet("saved", m.map { "${it.key}|${it.value.name}|${it.value.address}" }.toSet()).apply()
+
+    /** Screens you tapped Disconnect on: stay paired, but don't auto-reconnect. */
+    fun paused(): Set<String> = prefs.getStringSet("paused", emptySet())!!
+    fun pause(id: String, on: Boolean) =
+        prefs.edit().putStringSet("paused", if (on) paused() + id else paused() - id).apply()
+}
+
+/** Main phone state. All access happens on the main thread. */
+object MainState {
+    val latest = LinkedHashMap<Char, String>() // last value of each message type
+    var onChange: ((Char) -> Unit)? = null
+    var running = false
+    var status = "Link is off"
+
+    val nearby = LinkedHashMap<String, Screen>()
+    var connectedId: String? = null
+    var connectingId: String? = null
+    var uiVisible = false
+
+    // set by MainLinkService while it runs
+    var connect: ((String) -> Unit)? = null
+    var disconnect: ((String) -> Unit)? = null
+    var forget: ((String) -> Boolean)? = null
+    var refreshScan: (() -> Unit)? = null
+
+    val listeners = mutableSetOf<() -> Unit>()
+    fun changed() = listeners.toList().forEach { it() }
+
+    fun publish(msg: String) {
+        val key = msg[0].uppercaseChar() // 'n' replaces 'N', 'c' replaces 'C'
+        if (latest[key] == msg) return
+        latest[key] = msg
+        onChange?.invoke(key)
+    }
+}
+
+/** Bike phone: what the screen shows. All access happens on the main thread. */
+object BikeState {
+    var connected = false
+    var status = "Starting…"
+    var name = ""
+    var nav: List<String>? = null
+    var media: List<String>? = null
+    var call: List<String>? = null
+    var mainBattery: List<String>? = null
+    var send: ((String) -> Unit)? = null
+    val listeners = mutableSetOf<() -> Unit>()
+
+    fun apply(msg: String) {
+        val p = Protocol.decode(msg)
+        when (p[0]) {
+            "M" -> media = p
+            "N" -> nav = p
+            "n" -> nav = null
+            "C" -> call = p
+            "c" -> call = null
+            "B" -> mainBattery = p
+        }
+        changed()
+    }
+
+    fun changed() = listeners.toList().forEach { it() }
+}
+
+/** The small always-on notification both background services need. */
+fun Context.serviceNotification(text: String): Notification {
+    val nm = getSystemService(NotificationManager::class.java)
+    nm.createNotificationChannel(NotificationChannel("link", "Phone link", NotificationManager.IMPORTANCE_LOW))
+    val open = PendingIntent.getActivity(
+        this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+    )
+    return Notification.Builder(this, "link")
+        .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+        .setContentTitle("BikeScreen")
+        .setContentText(text)
+        .setContentIntent(open)
+        .setOngoing(true)
+        .build()
+}
