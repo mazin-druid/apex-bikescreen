@@ -1,0 +1,107 @@
+package dev.bikescreen
+
+import android.content.ComponentName
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import rikka.shizuku.Shizuku
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.security.SecureRandom
+
+/**
+ * MAIN phone side of projection. Asks Shizuku to run [HelperService] with shell rights,
+ * then tells the bike how to reach it over Wi-Fi:  W|ip,ip|port|secret   (w = not available)
+ */
+object ProjectionHost {
+    const val SHIZUKU_APP = "moe.shizuku.privileged.api"
+
+    var status = "Not started"
+        private set
+    val running get() = helper != null
+
+    private val main = Handler(Looper.getMainLooper())
+    private var helper: IHelper? = null
+    private var hooked = false
+    private val secret = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+
+    private fun say(text: String) {
+        status = text
+        MainState.changed()
+    }
+
+    /** Call once from the link service; starts the helper as soon as Shizuku is ready. */
+    fun hook() {
+        if (hooked) return
+        hooked = true
+        Shizuku.addBinderReceivedListenerSticky { main.post { start() } }
+        Shizuku.addBinderDeadListener { main.post { lost("Shizuku stopped. Open Shizuku and start it again.") } }
+        Shizuku.addRequestPermissionResultListener { _, result ->
+            main.post { if (result == PackageManager.PERMISSION_GRANTED) start() else say("Allow BikeScreen in Shizuku") }
+        }
+    }
+
+    /** Safe to call repeatedly (e.g. from the Fix button). */
+    fun start() {
+        if (helper != null) return advertise()
+        if (!Shizuku.pingBinder()) return say("Shizuku isn't running. Open Shizuku and tap Start.")
+        if (Shizuku.isPreV11()) return say("Please update Shizuku")
+        if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+            Shizuku.requestPermission(7)
+            return say("Allow BikeScreen in the Shizuku prompt")
+        }
+        say("Starting…")
+        runCatching { Shizuku.bindUserService(serviceArgs(), link) }
+            .onFailure { say("Couldn't start helper: ${it.message}") }
+    }
+
+    private fun serviceArgs() =
+        Shizuku.UserServiceArgs(ComponentName(BuildConfig.APPLICATION_ID, HelperService::class.java.name))
+            .processNameSuffix("projection")
+            .daemon(false)
+            .debuggable(BuildConfig.DEBUG)
+            .version(BuildConfig.VERSION_CODE)
+
+    private val link = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            val h = binder?.let { IHelper.Stub.asInterface(it) } ?: return lost("Helper didn't answer")
+            val reply = runCatching { h.start(secret) }.getOrElse { return lost("Helper failed: ${it.message}") }
+            if (reply != "ok") return lost("Helper said: $reply")
+            helper = h
+            say("Ready")
+            advertise()
+        }
+
+        override fun onServiceDisconnected(name: ComponentName?) = lost("Helper stopped")
+    }
+
+    private fun lost(why: String) {
+        helper = null
+        MainState.publish("w")
+        say(why)
+    }
+
+    /** (Re)send connection details; called when the bike links and when the helper starts. */
+    fun advertise() {
+        if (helper == null) return MainState.publish("w")
+        val ips = addresses()
+        if (ips.isEmpty()) {
+            MainState.publish("w")
+            return say("Ready. Waiting for the bike screen's Wi-Fi…")
+        }
+        say("Ready on ${ips.first()}")
+        MainState.publish(Protocol.encode("W", ips.joinToString(","), ProjectionServer.PORT, secret))
+    }
+
+    /** This phone's IPv4 addresses on Wi-Fi / hotspot interfaces (mobile data excluded). */
+    private fun addresses(): List<String> = runCatching {
+        NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && !it.isLoopback && !it.name.startsWith("rmnet") && !it.name.startsWith("ccmni") }
+            .flatMap { it.inetAddresses.toList() }
+            .filterIsInstance<Inet4Address>()
+            .mapNotNull { it.hostAddress }
+            .sortedByDescending { it.startsWith("192.168.49.") } // the bike's private Wi-Fi first
+    }.getOrDefault(emptyList())
+}

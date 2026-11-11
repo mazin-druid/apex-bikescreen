@@ -33,6 +33,8 @@ class BikeActivity : Activity() {
     private lateinit var appStage: LinearLayout
     private lateinit var appStageIcon: FrameLayout
     private lateinit var appStageName: TextView
+    private lateinit var appStageNote: TextView
+    private lateinit var screen: ProjectionScreen
     private lateinit var navCard: LinearLayout
     private lateinit var navArrow: Icon
     private lateinit var navMain: TextView
@@ -98,6 +100,7 @@ class BikeActivity : Activity() {
     override fun onBackPressed() {
         when {
             sheet.visibility == View.VISIBLE -> sheet.visibility = View.GONE
+            openPkg != null && screen.streaming -> screen.back() // back inside the projected app
             openPkg != null -> goHome()
             else -> moveTaskToBack(true)
         }
@@ -111,8 +114,10 @@ class BikeActivity : Activity() {
         val strip = buildStatusStrip()
         home = buildHome()
         appStage = buildAppStage()
+        screen = ProjectionScreen(this) { render() }
         val stage = FrameLayout(this).apply {
             addView(home)
+            addView(screen.view.apply { visibility = View.GONE })
             addView(appStage)
         }
         val dock = buildDock()
@@ -225,9 +230,9 @@ class BikeActivity : Activity() {
             setPadding(dp(32), dp(24), dp(32), dp(24))
             addView(appStageIcon, LinearLayout.LayoutParams(dp(88), dp(88)))
             addView(appStageName, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
-            addView(text(16f, Palette.DIM, lines = 4).apply {
+            addView(text(16f, Palette.DIM, lines = 4).also { appStageNote = it }.apply {
                 gravity = Gravity.CENTER
-                text = "Showing your phone's apps here arrives with projection in the next update."
+                text = "Connecting to your phone…"
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
             addView(pill("Back to home", Palette.RAISED, 17f) { goHome() },
                 LinearLayout.LayoutParams(-2, dp(52)).apply { topMargin = dp(24) })
@@ -311,6 +316,7 @@ class BikeActivity : Activity() {
         BikeState.catalog.opened(pkg)
         AppStore.savePrefs()
         send(AppMessages.open(pkg))
+        if (BikeState.projection != null) screen.open(pkg)
         appStageIcon.removeAllViews()
         appStageIcon.addView(appIcon(app), FrameLayout.LayoutParams(-1, -1))
         appStageName.text = app.label
@@ -396,7 +402,12 @@ class BikeActivity : Activity() {
 
         // stage
         home.visibility = if (openPkg == null) View.VISIBLE else View.GONE
-        appStage.visibility = if (openPkg == null) View.GONE else View.VISIBLE
+        // projected picture when available; the icon panel covers it until the first frame arrives
+        val projecting = openPkg != null && BikeState.projection != null
+        screen.view.visibility = if (projecting) View.VISIBLE else View.GONE
+        appStage.visibility = if (openPkg != null && !(projecting && screen.streaming)) View.VISIBLE else View.GONE
+        appStageNote.text = if (BikeState.projection == null) "Projection isn't running on your phone. On the main phone: BikeScreen → Setup → Projection." else screen.note
+        appStage.setBackgroundColor(Palette.BG)
 
         if (!s.connected) {
             navCard.background = rounded(Palette.RAISED, 8)

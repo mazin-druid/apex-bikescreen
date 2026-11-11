@@ -82,6 +82,7 @@ class MainLinkService : Service() {
         MainState.forget = { id -> forget(id) }
         MainState.refreshScan = { updateScan() }
         MainState.kick = { pump() }
+        ProjectionHost.hook()
 
         registerReceiver(btState, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
         registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -97,6 +98,7 @@ class MainLinkService : Service() {
         runCatching { unregisterReceiver(battery) }
         runCatching { unregisterReceiver(btState) }
         callWatcher?.let { telephony?.unregisterTelephonyCallback(it) }
+        MainWifi.leave(this)
         MainState.apply {
             running = false
             onChange = null; connect = null; disconnect = null; forget = null; refreshScan = null; kick = null
@@ -213,6 +215,7 @@ class MainLinkService : Service() {
         MainState.connectingId = null
         MainState.connectedId = id
         status("Connected to $name")
+        ProjectionHost.advertise() // fresh IP/secret before the snapshot goes out
         queue.addAll(MainState.latest.keys) // full snapshot
         pump()
         updateScan()
@@ -269,6 +272,11 @@ class MainLinkService : Service() {
 
     private fun command(value: ByteArray) {
         val cmd = value.toString(Charsets.UTF_8)
+        if (cmd.startsWith("H|")) {
+            val p = cmd.split('|')
+            if (p.size >= 3) handler.post { MainWifi.join(this, p[1], p[2]) { handler.post { ProjectionHost.advertise() } } }
+            return
+        }
         if (cmd in Protocol.COMMANDS || AppMessages.parseOpen(cmd) != null) handler.post { Commands.run(this, cmd) }
     }
 

@@ -65,6 +65,7 @@ class BikeLinkService : Service() {
         handler.removeCallbacksAndMessages(null)
         runCatching { unregisterReceiver(btState) }
         stopAdvertising()
+        BikeWifi.stop()
         server?.close()
         server = null
         BikeState.send = null
@@ -148,6 +149,8 @@ class BikeLinkService : Service() {
                     BikeState.connected = true
                     status("Connected")
                     BikeState.send?.invoke("APPS") // refresh the main phone's app list every connection
+                    // start the private Wi-Fi and hand its details to the main phone (like a car unit)
+                    BikeWifi.start(this@BikeLinkService, { name, pass -> BikeState.send?.invoke("H|$name|$pass") }, { status(it) })
                     pump()
                 } else if (device == phone) {
                     lost()

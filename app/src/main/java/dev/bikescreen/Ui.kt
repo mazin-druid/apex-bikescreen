@@ -251,6 +251,8 @@ class MainActivity : Activity() {
             add(Manifest.permission.ANSWER_PHONE_CALLS)
         } else {
             add(Manifest.permission.BLUETOOTH_ADVERTISE)
+            // creating the private bike Wi-Fi
+            add(if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION)
         }
         if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
     }
@@ -345,7 +347,7 @@ class MainActivity : Activity() {
         }
 
         /** One line of the setup checklist: title, hint, and a "Fix" button while not done. */
-        class Step(title: String, hint: String, val done: () -> Boolean, fix: () -> Unit) {
+        class Step(title: String, hint: String, val done: () -> Boolean, val live: (() -> String)? = null, fix: () -> Unit) {
             val mark = text(18f, bold = true)
             val hintView = text(13f, Palette.DIM, lines = 3).apply { text = hint }
             val button = pill("Fix", Palette.RAISED, 15f, action = fix)
@@ -362,6 +364,7 @@ class MainActivity : Activity() {
             }
 
             fun refresh() {
+                live?.let { hintView.text = it() }
                 val ok = done()
                 mark.text = if (ok) "✓" else "!"
                 mark.setTextColor(if (ok) Palette.GREEN else Palette.AMBER)
@@ -384,6 +387,19 @@ class MainActivity : Activity() {
                 @SuppressLint("BatteryLife")
                 val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
                 startActivity(i)
+            },
+            Step("Projection", "Shows your phone's apps on the bike screen. Needs the free Shizuku app.", {
+                ProjectionHost.running
+            }, live = { "Shows your phone's apps on the bike screen. ${ProjectionHost.status}" }) {
+                val shizuku = packageManager.getLaunchIntentForPackage(ProjectionHost.SHIZUKU_APP)
+                when {
+                    shizuku == null -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${ProjectionHost.SHIZUKU_APP}")))
+                    !rikka.shizuku.Shizuku.pingBinder() -> {
+                        Toast.makeText(this, "In Shizuku, tap Start (Wireless debugging or root), then come back", Toast.LENGTH_LONG).show()
+                        startActivity(shizuku)
+                    }
+                    else -> ProjectionHost.start()
+                }
             },
         )
 
