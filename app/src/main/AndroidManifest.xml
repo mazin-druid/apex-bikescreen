@@ -74,7 +74,7 @@
         <!-- Shizuku mode: keep the phone awake with a black screen so touch works screen-off -->
         <activity
             android:name=".RideBlankActivity"
-            android:exported="false"
+            android:exported="true"
             android:excludeFromRecents="true"
             android:showWhenLocked="true"
             android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />

@@ -74,8 +74,17 @@ object ProjectionServer {
 
     @Synchronized
     fun dark(on: Boolean) {
+        val wasDark = keepDark
         keepDark = on
         if (on) renewDark()
+        if (on && !wasDark) {
+            // Put a black touch-catcher on the phone's own screen: it blocks pocket touches and is
+            // where the rider holds 5 s to take the phone back. (Shell may start activities.)
+            runCatching {
+                sh("am", "start", "--display", "0", "--ez", "fromHelper", "true",
+                    "-n", "dev.bikescreen/.RideBlankActivity")
+            }
+        }
         panel(!on)
         if (on && darkThread?.isAlive != true) {
             // Android re-lights the panel on notifications, calls, etc.; quietly switch it back off —

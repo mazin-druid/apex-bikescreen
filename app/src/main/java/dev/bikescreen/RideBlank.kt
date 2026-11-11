@@ -1,10 +1,17 @@
 package dev.bikescreen
 
 import android.app.Activity
+import android.content.Context
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -12,46 +19,118 @@ import android.widget.FrameLayout
 import android.widget.TextView
 
 /**
- * MAIN phone, Shizuku mode: a black, near-zero-brightness screen that keeps the phone AWAKE.
+ * MAIN phone, riding mode: a black touch-catcher on the phone's own screen.
  *
- * The trouble it solves: pressing power puts the whole phone to sleep, which freezes the hidden
- * display and stops touch injection. Instead we keep the device interactive but paint it black —
- * on the OnePlus's OLED the pixels are off, so it looks and powers down like a dark screen while
- * Maps keeps running on the hidden display and your taps from the bike keep working.
+ * - Keeps pocket touches from opening anything on the phone while you ride.
+ * - **Hold anywhere for 5 seconds** to take the phone back: the screen wakes, riding-dark ends,
+ *   and the bike is told (its moon button stops glowing).
+ * - When the bike lights the phone up itself, this screen closes on its own.
  */
 class RideBlankActivity : Activity() {
+    private val main = Handler(Looper.getMainLooper())
+    private val holdMs = 5_000L
+    private var holdStart = 0L
+    private lateinit var ring: HoldRing
+    private lateinit var hint: TextView
+
+    /** Fills the ring while the finger is down; wakes the phone when it completes. */
+    private val holdTick = object : Runnable {
+        override fun run() {
+            val p = ((System.currentTimeMillis() - holdStart).toFloat() / holdMs).coerceIn(0f, 1f)
+            ring.progress = p
+            if (p >= 1f) wake() else main.postDelayed(this, 16)
+        }
+    }
+
+    /** Opened by the helper for riding mode: close when riding-dark ends from the bike. */
+    private val watch = object : Runnable {
+        override fun run() {
+            if (!ProjectionHost.isDark) { finish(); return }
+            main.postDelayed(this, 1000)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setShowWhenLocked(true)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) // device stays interactive → input works
-        window.attributes = window.attributes.apply {
-            screenBrightness = 0.01f // panel as dark as allowed; black OLED pixels do the rest
-        }
+        window.attributes = window.attributes.apply { screenBrightness = 0.01f }
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK
 
-        val hint = TextView(this).apply {
-            text = "Screen off — your apps are on the bike.\nHold anywhere to wake this phone."
-            setTextColor(0xFF404040.toInt()) // barely visible; fades out
+        ring = HoldRing(this).apply { alpha = 0f }
+        hint = TextView(this).apply {
+            text = "Riding — your apps are on the bike.\nHold anywhere for 5 seconds to use this phone."
+            setTextColor(0xFF5A5A5A.toInt())
             textSize = 15f
             gravity = Gravity.CENTER
         }
         setContentView(FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
-            isClickable = true
-            addView(hint, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-            setOnLongClickListener {
-                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                ProjectionHost.screen(true) // also undo a bike-side black-out
-                finish() // give the phone back
-                true
-            }
-            postDelayed({ hint.visibility = View.GONE }, 6000)
+            addView(ring, FrameLayout.LayoutParams(dpx(140), dpx(140), Gravity.CENTER))
+            addView(hint, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM).apply {
+                bottomMargin = dpx(120)
+            })
+            setOnTouchListener { _, e -> onHold(e); true }
         })
+        main.postDelayed({ hint.animate().alpha(0f).setDuration(600).start() }, 6000)
+        if (intent.getBooleanExtra("fromHelper", false)) main.postDelayed(watch, 1500)
+    }
+
+    private fun onHold(e: MotionEvent) {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                holdStart = System.currentTimeMillis()
+                ring.progress = 0f
+                ring.animate().alpha(1f).setDuration(150).start()
+                hint.alpha = 1f
+                main.post(holdTick)
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                main.removeCallbacks(holdTick) // let go early: stay in riding mode
+                ring.animate().alpha(0f).setDuration(200).start()
+            }
+        }
+    }
+
+    private fun wake() {
+        main.removeCallbacks(holdTick)
+        main.removeCallbacks(watch)
+        window.decorView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        ProjectionHost.screen(true) // screen back on, riding-dark off, bike is told
+        finish()
+    }
+
+    override fun onDestroy() {
+        main.removeCallbacksAndMessages(null)
+        super.onDestroy()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) window.insetsController?.hide(WindowInsets.Type.systemBars())
+    }
+
+    private fun dpx(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    /** A thin road-yellow ring that fills over the 5-second hold. */
+    private class HoldRing(ctx: Context) : View(ctx) {
+        var progress = 0f
+            set(v) { field = v; invalidate() }
+        private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; color = 0xFF222222.toInt()
+        }
+        private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; color = Palette.SIGN; strokeCap = Paint.Cap.ROUND
+        }
+        private val box = RectF()
+
+        override fun onDraw(c: Canvas) {
+            val w = width * 0.06f
+            track.strokeWidth = w; fill.strokeWidth = w
+            box.set(w, w, width - w, height - w)
+            c.drawArc(box, 0f, 360f, false, track)
+            c.drawArc(box, -90f, 360f * progress, false, fill)
+        }
     }
 }

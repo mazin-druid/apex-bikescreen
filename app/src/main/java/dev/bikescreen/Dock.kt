@@ -86,6 +86,9 @@ class BikeActivity : Activity() {
     private var landscape = false
     private var openPkg: String? = null
     private var mainOff = false
+    private var railMoon: View? = null
+    private var homeMoon: View? = null
+    private var lastPhoneDark: Boolean? = null
     private var lastPinnedKey = ""
     private var bikeBattery = "--"
     private val render = { render() }
@@ -233,7 +236,8 @@ class BikeActivity : Activity() {
             addView(batteryPhone, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
             addView(batteryBike, LinearLayout.LayoutParams(-2, -2))
             // phone screen on/off, right from the home screen
-            addView(roundButton("moon", 36) { togglePhoneScreen() }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginStart = dp(10) })
+            homeMoon = roundButton("moon", 36) { togglePhoneScreen() }
+            addView(homeMoon, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginStart = dp(10) })
         }
 
         navArrow = Icon(this, "turn_straight").apply { tint = Palette.INK }
@@ -360,7 +364,8 @@ class BikeActivity : Activity() {
         r.addView(roundButton("back", d) { if (screen.streaming) screen.back() else goHome() }, lp())
         r.addView(roundButton("minus", d) { send("VDN") }, lp())
         r.addView(roundButton("plus", d) { send("VUP") }, lp())
-        r.addView(roundButton("moon", d) { togglePhoneScreen() }, lp())
+        railMoon = roundButton("moon", d) { togglePhoneScreen() }
+        r.addView(railMoon, lp())
         return r
     }
 
@@ -540,9 +545,8 @@ class BikeActivity : Activity() {
 
     /** Black out / light up the main phone (over Bluetooth, so it works from anywhere on the bike). */
     private fun togglePhoneScreen() {
-        mainOff = !mainOff
-        send(if (mainOff) "DARK" else "LIGHT")
-        Toast.makeText(this, if (mainOff) "Phone screen off" else "Phone screen on", Toast.LENGTH_SHORT).show()
+        // the main phone reports back (P message); the moon and the notice follow that, not a guess
+        send(if (BikeState.phoneDark) "LIGHT" else "DARK")
     }
 
     private fun goHome() {
@@ -731,6 +735,17 @@ class BikeActivity : Activity() {
         play.kind = if (s.media?.getOrNull(3) == "1") "pause" else "play"
 
         if (openPkg == null) fillPinned()
+
+        // phone screen state reported by the main phone: moon glows while it's dark
+        mainOff = s.phoneDark
+        val glow = if (s.phoneDark) Palette.SIGN else Palette.TEXT
+        (railMoon as? Icon)?.tint = glow
+        (homeMoon as? Icon)?.tint = glow
+        val was = lastPhoneDark
+        if (was != null && was != s.phoneDark) {
+            Toast.makeText(this, if (s.phoneDark) "Phone screen off" else "Phone screen is on", Toast.LENGTH_SHORT).show()
+        }
+        lastPhoneDark = s.phoneDark
 
         // riding speed (from the main phone's GPS); blank until we have a fix
         val kmh = s.speed

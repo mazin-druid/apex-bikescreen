@@ -118,12 +118,17 @@ object ProjectionHost {
         }
     }
 
+    /** True while riding-dark is on (the phone's own screen is blacked out). */
+    val isDark get() = wantDark
+
     /** Phone screen on/off while riding (Shizuku helper only; mirror needs the screen on). */
     fun screen(on: Boolean) {
         wantDark = !on
         main.removeCallbacks(darkHeartbeat)
         runCatching { helper?.screen(on) }
         if (!on) main.postDelayed(darkHeartbeat, 10_000)
+        // Tell the bike, so its moon button always matches the phone (P|0 = dark, P|1 = on).
+        MainState.publish(Protocol.encode("P", if (on) 1 else 0))
     }
 
     /** (Re)send connection details; called when the bike links and when the helper starts. */

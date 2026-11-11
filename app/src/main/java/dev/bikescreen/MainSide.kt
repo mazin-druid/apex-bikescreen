@@ -100,6 +100,8 @@ class MainLinkService : Service() {
 
         registerReceiver(btState, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
         registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        // Power button pressed twice (sleep → wake) while riding-dark: the rider wants the phone back.
+        registerReceiver(powerButton, IntentFilter(Intent.ACTION_SCREEN_ON))
         watchCalls()
         watchSpeed()
         status("Looking for bike screens…")
@@ -133,6 +135,7 @@ class MainLinkService : Service() {
         stopScan()
         handler.removeCallbacksAndMessages(null)
         runCatching { unregisterReceiver(battery) }
+        runCatching { unregisterReceiver(powerButton) }
         runCatching { unregisterReceiver(btState) }
         callWatcher?.let { telephony?.unregisterTelephonyCallback(it) }
         speedListener?.let { runCatching { getSystemService(android.location.LocationManager::class.java).removeUpdates(it) } }
@@ -385,6 +388,12 @@ class MainLinkService : Service() {
                     status("Bluetooth is off")
                 }
             }
+        }
+    }
+
+    private val powerButton = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (ProjectionHost.isDark) ProjectionHost.screen(true)
         }
     }
 
