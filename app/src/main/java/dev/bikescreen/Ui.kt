@@ -388,18 +388,23 @@ class MainActivity : Activity() {
                 val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
                 startActivity(i)
             },
-            Step("Projection", "Shows your phone's apps on the bike screen. Needs the free Shizuku app.", {
+            Step(
+                "Touch control",
+                "Lets you tap and swipe your phone's apps from the bike. Greyed out? App info → ⋮ → Allow restricted settings",
+                { TouchService.instance != null }
+            ) {
+                Toast.makeText(this, "Open Installed apps → BikeScreen touch control → On", Toast.LENGTH_LONG).show()
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            },
+            Step("Apps on the bike", "Shows your phone's apps on the bike screen.", {
                 ProjectionHost.running
-            }, live = { "Shows your phone's apps on the bike screen. ${ProjectionHost.status}" }) {
-                val shizuku = packageManager.getLaunchIntentForPackage(ProjectionHost.SHIZUKU_APP)
-                when {
-                    shizuku == null -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${ProjectionHost.SHIZUKU_APP}")))
-                    !rikka.shizuku.Shizuku.pingBinder() -> {
-                        Toast.makeText(this, "In Shizuku, tap Start (Wireless debugging or root), then come back", Toast.LENGTH_LONG).show()
-                        startActivity(shizuku)
-                    }
-                    else -> ProjectionHost.start()
-                }
+            }, live = {
+                if (ProjectionHost.running) ProjectionHost.status
+                else "Tap Fix, then Start, at the start of each ride."
+            }) {
+                // Shizuku (screen can stay off) when this phone allows it; otherwise mirror, which works everywhere
+                if (ProjectionHost.useShizuku(this)) ProjectionHost.start()
+                else startActivity(Intent(this, MirrorActivity::class.java))
             },
         )
 
@@ -437,6 +442,18 @@ class MainActivity : Activity() {
 
             addView(heading("Setup"))
             addView(card().apply { steps.forEach { addView(it.view) } }, wrap())
+            // how the apps reach the bike: Auto / Shizuku (screen off) / Mirror (every phone)
+            addView(pill("Apps route: ${ProjectionHost.route(context).label}", Palette.RAISED, 16f) {}.apply {
+                setOnClickListener {
+                    val r = ProjectionHost.nextRoute(this@MainActivity)
+                    text = "Apps route: ${r.label}"
+                    Toast.makeText(this@MainActivity, when (r) {
+                        ProjectionHost.Route.AUTO -> "Auto: Shizuku when this phone allows it, otherwise Mirror"
+                        ProjectionHost.Route.SHIZUKU -> "Shizuku: phone screen can be off (needs Shizuku running)"
+                        ProjectionHost.Route.MIRROR -> "Mirror: works on every phone, one Start tap per ride"
+                    }, Toast.LENGTH_LONG).show()
+                }
+            }, wrap())
 
             addView(linkToggle, wrap())
             addView(text(15f, Palette.DIM).apply {

@@ -406,7 +406,7 @@ class BikeActivity : Activity() {
         val projecting = openPkg != null && BikeState.projection != null
         screen.view.visibility = if (projecting) View.VISIBLE else View.GONE
         appStage.visibility = if (openPkg != null && !(projecting && screen.streaming)) View.VISIBLE else View.GONE
-        appStageNote.text = if (BikeState.projection == null) "Projection isn't running on your phone. On the main phone: BikeScreen → Setup → Projection." else screen.note
+        appStageNote.text = if (BikeState.projection == null) "Your phone isn't sharing its apps yet. On the main phone, tap the BikeScreen notification and choose Start." else screen.note
         appStage.setBackgroundColor(Palette.BG)
 
         if (!s.connected) {

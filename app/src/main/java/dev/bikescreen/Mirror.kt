@@ -1,0 +1,285 @@
+package dev.bikescreen
+
+import android.accessibilityservice.AccessibilityService
+import android.accessibilityservice.GestureDescription
+import android.app.Activity
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.graphics.Path
+import android.graphics.PointF
+import android.hardware.display.DisplayManager
+import android.hardware.display.VirtualDisplay
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.view.WindowManager
+import android.view.accessibility.AccessibilityEvent
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.IOException
+import java.net.ServerSocket
+import java.net.Socket
+import kotlin.math.hypot
+import kotlin.math.min
+
+/*
+ * MIRROR MODE — works on every phone, no Developer options:
+ *   picture = Android's screen-recording permission (one "Start recording?" tap per ride)
+ *   touch   = BikeScreen's Accessibility service (switched on once)
+ * Same wire format as the Shizuku helper, so the bike side doesn't care which one runs.
+ */
+
+/** Invisible screen that shows Android's "Start recording?" prompt, then hands the answer on. */
+class MirrorActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val mpm = getSystemService(MediaProjectionManager::class.java)
+        @Suppress("DEPRECATION")
+        startActivityForResult(mpm.createScreenCaptureIntent(), 1)
+    }
+
+    @Deprecated("Activity result API needs AndroidX; this is the platform way")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (resultCode == RESULT_OK && data != null) {
+            startForegroundService(
+                Intent(this, MirrorService::class.java).putExtra("code", resultCode).putExtra("data", data)
+            )
+        }
+        finish()
+    }
+
+    companion object {
+        /** A notification the rider can tap when the bike asks for an app and mirroring isn't on yet. */
+        fun ask(ctx: Context) {
+            val tap = PendingIntent.getActivity(
+                ctx, 3, Intent(ctx, MirrorActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_IMMUTABLE
+            )
+            val n = android.app.Notification.Builder(ctx, "link")
+                .setSmallIcon(android.R.drawable.ic_menu_slideshow)
+                .setContentTitle("Show your apps on the bike screen")
+                .setContentText("Tap, then choose Start")
+                .setContentIntent(tap)
+                .setAutoCancel(true)
+                .build()
+            ctx.serviceNotification("") // makes sure the channel exists
+            ctx.getSystemService(NotificationManager::class.java).notify(3, n)
+        }
+    }
+}
+
+/** Holds the screen recording and serves it to the bike over the private Wi-Fi. */
+class MirrorService : Service() {
+    companion object {
+        const val PORT = 27184
+        @Volatile var running = false
+            private set
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private var projection: MediaProjection? = null
+    private var display: VirtualDisplay? = null // Android allows only one per recording, so it is reused
+    private var server: ServerSocket? = null
+    private var wake: PowerManager.WakeLock? = null
+
+    override fun onBind(intent: Intent?) = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        startForeground(4, serviceNotification("Showing your apps on the bike screen"), ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        val code = intent?.getIntExtra("code", 0) ?: 0
+        @Suppress("DEPRECATION")
+        val data = intent?.getParcelableExtra<Intent>("data")
+        if (projection != null || data == null) return START_NOT_STICKY
+        val p = getSystemService(MediaProjectionManager::class.java).getMediaProjection(code, data) ?: run {
+            stopSelf(); return START_NOT_STICKY
+        }
+        p.registerCallback(object : MediaProjection.Callback() {
+            override fun onStop() = main.post { stopSelf() }.let { }
+        }, main)
+        projection = p
+        running = true
+        // a dim screen keeps apps drawing while the phone rides in a pocket or tank bag
+        @Suppress("DEPRECATION")
+        wake = getSystemService(PowerManager::class.java)
+            .newWakeLock(PowerManager.SCREEN_DIM_WAKE_LOCK, "BikeScreen:mirror").apply { acquire(4 * 60 * 60 * 1000L) }
+        Thread({ serve() }, "bikescreen-mirror").start()
+        main.post { ProjectionHost.advertise() }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        running = false
+        runCatching { server?.close() }
+        display?.release()
+        projection?.stop()
+        wake?.let { if (it.isHeld) it.release() }
+        main.post { ProjectionHost.advertise() }
+        super.onDestroy()
+    }
+
+    private fun serve() {
+        try {
+            ServerSocket(PORT).use { ss ->
+                server = ss
+                while (running) {
+                    val s = ss.accept()
+                    runCatching { session(s) }
+                    runCatching { s.close() }
+                }
+            }
+        } catch (e: IOException) {
+            // closed by onDestroy
+        }
+    }
+
+    private fun session(socket: Socket) {
+        socket.tcpNoDelay = true
+        val input = DataInputStream(BufferedInputStream(socket.getInputStream()))
+        val out = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 1 shl 16))
+        val hello = input.readUTF().split(' ')
+        if (hello.size < 5 || hello[0] != "HELLO" || hello[1] != ProjectionHost.secret) return
+        val boxW = hello[2].toIntOrNull() ?: return
+        val boxH = hello[3].toIntOrNull() ?: return
+
+        // fit the phone's screen into the bike's stage, keeping its shape
+        val bounds = getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+        val phoneW = bounds.width()
+        val phoneH = bounds.height()
+        val scale = min(boxW.toFloat() / phoneW, boxH.toFloat() / phoneH).coerceAtMost(1f)
+        val w = (phoneW * scale).toInt().coerceAtLeast(320) and 7.inv()
+        val h = (phoneH * scale).toInt().coerceAtLeast(320) and 7.inv()
+        val dpi = resources.displayMetrics.densityDpi
+
+        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        codec.configure(MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, 5_000_000)
+            setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
+            setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, 30f)
+        }, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        val surface = codec.createInputSurface()
+        codec.start()
+        val d = display
+        if (d == null) {
+            display = projection?.createVirtualDisplay(
+                "BikeScreenMirror", w, h, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, null
+            ) ?: return
+        } else {
+            d.resize(w, h, dpi)
+            d.surface = surface
+        }
+
+        try {
+            out.writeByte(0); out.writeInt(w); out.writeInt(h); out.flush()
+            Thread({ controls(input, socket, w, h, phoneW, phoneH) }, "bikescreen-mirror-controls").apply { isDaemon = true; start() }
+            val info = MediaCodec.BufferInfo()
+            var bytes = ByteArray(0)
+            while (!socket.isClosed && running) {
+                val i = codec.dequeueOutputBuffer(info, 200_000)
+                if (i < 0) continue
+                val buf = codec.getOutputBuffer(i)
+                if (buf != null && info.size > 0) {
+                    if (bytes.size < info.size) bytes = ByteArray(info.size)
+                    buf.position(info.offset)
+                    buf.get(bytes, 0, info.size)
+                    out.writeByte(1); out.writeInt(info.flags); out.writeLong(info.presentationTimeUs)
+                    out.writeInt(info.size); out.write(bytes, 0, info.size); out.flush()
+                }
+                codec.releaseOutputBuffer(i, false)
+            }
+        } catch (e: IOException) {
+            // bike went away
+        } finally {
+            display?.surface = null
+            runCatching { codec.stop() }
+            codec.release()
+            surface.release()
+        }
+    }
+
+    /** Bike commands, mapped from video pixels to real screen pixels. */
+    private fun controls(input: DataInputStream, socket: Socket, w: Int, h: Int, phoneW: Int, phoneH: Int) {
+        try {
+            while (true) {
+                val p = input.readUTF().split(' ')
+                val touch = TouchService.instance
+                when (p[0]) {
+                    "OPEN" -> p.getOrNull(1)?.let { pkg -> main.post { TouchService.instance?.open(pkg) } }
+                    "KEY" -> if (p.getOrNull(1) == "4") main.post { touch?.back() }
+                    "TOUCH" -> if (p.size >= 4) {
+                        val x = p[2].toFloat() * phoneW / w
+                        val y = p[3].toFloat() * phoneH / h
+                        val action = p[1].toInt()
+                        main.post { touch?.touch(action, x, y) }
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            runCatching { socket.close() }
+        }
+    }
+}
+
+/**
+ * Touch, Back and opening apps on the main phone, driven from the bike screen.
+ * Android only lets an Accessibility service do this; it reads nothing on screen.
+ */
+class TouchService : AccessibilityService() {
+    companion object {
+        @Volatile var instance: TouchService? = null
+            private set
+    }
+
+    private val points = ArrayList<PointF>()
+    private var downAt = 0L
+
+    override fun onServiceConnected() { instance = this; MainState.changed() }
+    override fun onDestroy() { instance = null; super.onDestroy() }
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+    override fun onInterrupt() {}
+
+    fun back() = performGlobalAction(GLOBAL_ACTION_BACK)
+
+    fun open(pkg: String) {
+        val launch = packageManager.getLaunchIntentForPackage(pkg) ?: return
+        startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }
+
+    /** Collects a finger stroke and replays it as one gesture when the finger lifts (tap, hold, swipe, drag). */
+    fun touch(action: Int, x: Float, y: Float) {
+        when (action) {
+            0 -> { points.clear(); points += PointF(x, y); downAt = SystemClock.uptimeMillis() }
+            2 -> points.lastOrNull()?.let { if (hypot(x - it.x, y - it.y) > 6f) points += PointF(x, y) }
+            1 -> { if (points.isNotEmpty()) { points += PointF(x, y); replay() } }
+            else -> points.clear()
+        }
+    }
+
+    private fun replay() {
+        val duration = (SystemClock.uptimeMillis() - downAt).coerceIn(1L, 5000L)
+        val path = Path().apply {
+            moveTo(points[0].x, points[0].y)
+            val moved = points.any { hypot(it.x - points[0].x, it.y - points[0].y) > 12f }
+            if (moved) points.drop(1).forEach { lineTo(it.x, it.y) }
+        }
+        points.clear()
+        dispatchGesture(
+            GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, duration)).build(),
+            null, null
+        )
+    }
+}

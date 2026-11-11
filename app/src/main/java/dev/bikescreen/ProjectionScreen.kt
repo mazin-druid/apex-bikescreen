@@ -3,10 +3,12 @@ package dev.bikescreen
 import android.content.Context
 import android.media.MediaCodec
 import android.media.MediaFormat
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
+import android.widget.FrameLayout
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
@@ -14,49 +16,63 @@ import java.io.DataOutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.Executors
+import kotlin.math.min
 
-/** Where the main phone's helper can be reached (from the W message). */
+/** Where the main phone's video can be reached (from the W message). */
 data class ProjectionInfo(val hosts: List<String>, val port: Int, val secret: String)
 
 /**
- * BIKE phone: a SurfaceView that shows the main phone's hidden display and sends touches back.
- * The hidden display is created at exactly this view's pixel size, so touches map 1:1.
+ * BIKE phone: shows the main phone's apps and sends touches back.
+ * Works with both routes on the main phone: the Shizuku helper (picture made at exactly this size)
+ * and mirror mode (the phone's own screen, kept in its shape and centred).
  */
 class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
-    val view = SurfaceView(context)
+    private val surfaceView = SurfaceView(context)
 
-    /** Human-readable state for the stage when there is no picture yet. */
+    /** Container the dock places on the stage. */
+    val view = FrameLayout(context).apply {
+        addView(surfaceView, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+    }
+
     var note = "Connecting to your phone…"
         private set
     var streaming = false
         private set
 
     private val dpi = context.resources.displayMetrics.densityDpi
-    private var size: Pair<Int, Int>? = null
+    private var box: Pair<Int, Int>? = null   // stage size we ask the phone for
+    private var video: Pair<Int, Int>? = null // size the phone actually sends
+    private var surfaceReady = false
     private var session: Session? = null
     private var pendingApp: String? = null
 
     init {
-        view.holder.addCallback(object : SurfaceHolder.Callback {
-            override fun surfaceCreated(holder: SurfaceHolder) {}
-
-            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-                if (size != width to height) {
-                    stop()
-                    size = width to height
-                }
+        surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(holder: SurfaceHolder) {
+                surfaceReady = true
                 connectIfReady()
             }
 
+            override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {}
+
             override fun surfaceDestroyed(holder: SurfaceHolder) {
+                surfaceReady = false
                 stop()
-                size = null
             }
         })
-        view.setOnTouchListener { _, e -> touch(e); true }
+        // a new stage size (rotation) means a new picture size
+        view.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
+            val size = (r - l) to (b - t)
+            if (size.first > 0 && size.second > 0 && size != box) {
+                stop()
+                box = size
+                surfaceView.layoutParams = FrameLayout.LayoutParams(-1, -1, Gravity.CENTER)
+                connectIfReady()
+            }
+        }
+        surfaceView.setOnTouchListener { _, e -> touch(e); true }
     }
 
-    /** Open a main-phone app on the hidden display (connects first if needed). */
     fun open(pkg: String) {
         val s = session
         if (s != null && streaming) s.send("OPEN $pkg") else {
@@ -71,15 +87,17 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
         session?.close()
         session = null
         streaming = false
+        video = null
     }
 
     private fun connectIfReady() {
-        if (session != null) return
-        val info = BikeState.projection ?: return say("Projection isn't running on your phone. On the main phone: BikeScreen → Setup → Projection.")
-        val (w, h) = size ?: return
+        if (session != null || !surfaceReady) return
+        val info = BikeState.projection
+            ?: return say("Your phone isn't sharing its apps yet. On the main phone, tap the BikeScreen notification and choose Start.")
+        val (w, h) = box ?: return
         val first = pendingApp
         pendingApp = null
-        session = Session(info, w, h, view.holder.surface, first).also { it.start() }
+        session = Session(info, w, h, surfaceView.holder.surface, first).also { it.start() }
         say("Connecting to your phone…")
     }
 
@@ -88,12 +106,24 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
         onChange()
     }
 
+    /** Keep the phone's shape: centre the picture inside the stage. */
+    private fun fit(vw: Int, vh: Int) {
+        video = vw to vh
+        val (bw, bh) = box ?: return
+        val scale = min(bw.toFloat() / vw, bh.toFloat() / vh)
+        surfaceView.layoutParams = FrameLayout.LayoutParams((vw * scale).toInt(), (vh * scale).toInt(), Gravity.CENTER)
+    }
+
     private fun touch(e: MotionEvent) {
+        val (vw, vh) = video ?: return
         val action = when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_CANCEL -> e.actionMasked
-            else -> return // single finger for now
+            else -> return // one finger for now
         }
-        session?.send("TOUCH $action ${e.x} ${e.y}")
+        // view pixels -> picture pixels; the phone maps those to its own screen
+        val x = e.x * vw / surfaceView.width.coerceAtLeast(1)
+        val y = e.y * vh / surfaceView.height.coerceAtLeast(1)
+        session?.send("TOUCH $action $x $y")
     }
 
     /** One TCP connection: video in, commands out. */
@@ -109,9 +139,8 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
         private val writer = Executors.newSingleThreadExecutor()
 
         fun send(cmd: String) {
-            writer.execute {
-                runCatching { out?.apply { writeUTF(cmd); flush() } }
-            }
+            if (writer.isShutdown) return
+            writer.execute { runCatching { out?.apply { writeUTF(cmd); flush() } } }
         }
 
         fun close() {
@@ -122,10 +151,7 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
         override fun run() {
             val s = info.hosts.firstNotNullOfOrNull { host ->
                 runCatching { Socket().apply { connect(InetSocketAddress(host, info.port), 3000); tcpNoDelay = true } }.getOrNull()
-            }
-            if (s == null) {
-                return post(false, "Can't reach your phone over the bike Wi-Fi yet. Keep both phones close; the first time, tap Connect on your phone's prompt.")
-            }
+            } ?: return post(false, "Can't reach your phone over the bike Wi-Fi yet. Keep both phones close; the first time, tap Connect on your phone's prompt.")
             socket = s
             var codec: MediaCodec? = null
             try {
@@ -136,7 +162,7 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
                 firstApp?.let { send("OPEN $it") }
 
                 val input = DataInputStream(BufferedInputStream(s.getInputStream(), 1 shl 16))
-                val info = MediaCodec.BufferInfo()
+                val done = MediaCodec.BufferInfo()
                 var buffer = ByteArray(0)
                 while (true) {
                     when (input.readByte().toInt()) {
@@ -147,6 +173,7 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
                                 configure(MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, vw, vh), surface, null, 0)
                                 start()
                             }
+                            surfaceView.post { if (session === this) fit(vw, vh) }
                             post(true, "")
                         }
                         1 -> {
@@ -161,16 +188,16 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
                                 c.getInputBuffer(slot)?.apply { clear(); put(buffer, 0, size) }
                                 c.queueInputBuffer(slot, 0, size, pts, flags)
                             }
-                            while (true) { // show every decoded frame straight away
-                                val done = c.dequeueOutputBuffer(info, 0)
-                                if (done >= 0) c.releaseOutputBuffer(done, true) else break
+                            while (true) { // show each decoded frame straight away
+                                val ready = c.dequeueOutputBuffer(done, 0)
+                                if (ready >= 0) c.releaseOutputBuffer(ready, true) else break
                             }
                         }
                         else -> break
                     }
                 }
             } catch (e: Exception) {
-                // connection closed or decoder error; handled below
+                // connection closed or decoder error
             } finally {
                 runCatching { codec?.stop() }
                 runCatching { codec?.release() }
@@ -180,7 +207,7 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
         }
 
         private fun post(live: Boolean, text: String) {
-            view.post {
+            surfaceView.post {
                 if (session !== this) return@post // an old session finishing late
                 streaming = live
                 if (!live) session = null

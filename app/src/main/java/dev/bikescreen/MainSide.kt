@@ -406,7 +406,12 @@ object Commands {
                 if (cmd == "ANS") telecom.acceptRingingCall() else telecom.endCall()
             }
             "APPS" -> AppSource.send(ctx)
-            else -> AppMessages.parseOpen(cmd)?.let { /* projection (next plan) opens it on the hidden display */ }
+            // The bike opens apps over the video link; this only fires when that link isn't up yet.
+            else -> AppMessages.parseOpen(cmd)?.let {
+                if (!ProjectionHost.running) {
+                    if (ProjectionHost.useShizuku(ctx)) ProjectionHost.start() else MirrorActivity.ask(ctx)
+                }
+            }
         }
     }
 }

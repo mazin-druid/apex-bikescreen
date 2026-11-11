@@ -17,6 +17,9 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Projection video between the phones (hotspot / same Wi-Fi) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Mirror mode: screen recording service + keeping the screen dimly on while riding -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Private bike Wi-Fi (like wireless car units): bike hosts it, main phone joins -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
@@ -65,6 +68,25 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+        <!-- Mirror mode (every phone): recording prompt, recording service, touch control -->
+        <activity
+            android:name=".MirrorActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service android:name=".MirrorService" android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+        <service
+            android:name=".TouchService"
+            android:exported="true"
+            android:label="@string/touch_service_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data android:name="android.accessibilityservice" android:resource="@xml/touch_service" />
+        </service>
+
         <!-- Lets Shizuku hand BikeScreen its binder -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

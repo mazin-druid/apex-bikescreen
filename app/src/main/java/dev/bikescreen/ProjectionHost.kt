@@ -20,12 +20,35 @@ object ProjectionHost {
 
     var status = "Not started"
         private set
-    val running get() = helper != null
+    /** Either route is live: Shizuku helper (screen can be off) or mirror (works on every phone). */
+    val running get() = helper != null || MirrorService.running
+    val shizukuReady get() = runCatching {
+        Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+    }.getOrDefault(false)
+
+    /** Which route to use: Auto picks Shizuku when this phone allows it, otherwise Mirror. */
+    enum class Route(val label: String) { AUTO("Auto"), SHIZUKU("Shizuku"), MIRROR("Mirror") }
+
+    fun route(ctx: android.content.Context): Route = runCatching {
+        Route.valueOf(ctx.getSharedPreferences("bikescreen", 0).getString("route", "AUTO")!!)
+    }.getOrDefault(Route.AUTO)
+
+    fun nextRoute(ctx: android.content.Context): Route {
+        val next = Route.entries[(route(ctx).ordinal + 1) % Route.entries.size]
+        ctx.getSharedPreferences("bikescreen", 0).edit().putString("route", next.name).apply()
+        return next
+    }
+
+    fun useShizuku(ctx: android.content.Context) = when (route(ctx)) {
+        Route.SHIZUKU -> true
+        Route.MIRROR -> false
+        Route.AUTO -> shizukuReady
+    }
 
     private val main = Handler(Looper.getMainLooper())
     private var helper: IHelper? = null
     private var hooked = false
-    private val secret = ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
+    internal val secret =ByteArray(16).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
 
     private fun say(text: String) {
         status = text
@@ -36,7 +59,8 @@ object ProjectionHost {
     fun hook() {
         if (hooked) return
         hooked = true
-        Shizuku.addBinderReceivedListenerSticky { main.post { start() } }
+        // Only start by itself when already allowed; asking would pop Shizuku dialogs on locked-down phones.
+        Shizuku.addBinderReceivedListenerSticky { main.post { if (shizukuReady) start() } }
         Shizuku.addBinderDeadListener { main.post { lost("Shizuku stopped. Open Shizuku and start it again.") } }
         Shizuku.addRequestPermissionResultListener { _, result ->
             main.post { if (result == PackageManager.PERMISSION_GRANTED) start() else say("Allow BikeScreen in Shizuku") }
@@ -85,14 +109,19 @@ object ProjectionHost {
 
     /** (Re)send connection details; called when the bike links and when the helper starts. */
     fun advertise() {
-        if (helper == null) return MainState.publish("w")
+        val port = when {
+            helper != null -> ProjectionServer.PORT
+            MirrorService.running -> MirrorService.PORT
+            else -> return MainState.publish("w")
+        }
+        val mode = if (helper != null) "Ready (screen can be off)" else "Mirroring"
         val ips = addresses()
         if (ips.isEmpty()) {
             MainState.publish("w")
-            return say("Ready. Waiting for the bike screen's Wi-Fi…")
+            return say("$mode. Waiting for the bike screen's Wi-Fi…")
         }
-        say("Ready on ${ips.first()}")
-        MainState.publish(Protocol.encode("W", ips.joinToString(","), ProjectionServer.PORT, secret))
+        say("$mode on ${ips.first()}")
+        MainState.publish(Protocol.encode("W", ips.joinToString(","), port, secret))
     }
 
     /** This phone's IPv4 addresses on Wi-Fi / hotspot interfaces (mobile data excluded). */
