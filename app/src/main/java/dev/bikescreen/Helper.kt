@@ -132,15 +132,27 @@ object ProjectionServer {
         thread = Thread({ serve(token, ctx) }, "bikescreen-server").apply { start() }
     }
 
+    private var current: Socket? = null
+
     private fun serve(token: String, ctx: Context?) {
         try {
             ServerSocket(PORT).use { server ->
                 while (true) {
                     val socket = server.accept()
-                    // one bike at a time; a new connection waits until the current one ends
-                    runCatching { Session(socket, token, shellContext(ctx)).run() }
-                        .onFailure { Log.w(TAG, "session ended", it) }
-                    runCatching { socket.close() }
+                    socket.keepAlive = true
+                    // Newest connection wins. There is only one bike, so a new connection means the old
+                    // one is dead (bike app restarted, Wi-Fi dropped). Closing it unblocks a session that
+                    // was stuck writing video to a peer that no longer exists.
+                    synchronized(this) {
+                        current?.let { old -> runCatching { old.close() } }
+                        current = socket
+                    }
+                    Thread({
+                        runCatching { Session(socket, token, shellContext(ctx)).run() }
+                            .onFailure { Log.w(TAG, "session ended", it) }
+                        runCatching { socket.close() }
+                        synchronized(this) { if (current === socket) current = null }
+                    }, "bikescreen-session").start()
                 }
             }
         } catch (e: IOException) {
