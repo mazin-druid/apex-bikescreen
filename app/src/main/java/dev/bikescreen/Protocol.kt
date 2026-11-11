@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.bluetooth.BluetoothDevice
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.BatteryManager
 import java.util.UUID
 
@@ -128,6 +129,8 @@ object BikeState {
     var media: List<String>? = null
     var call: List<String>? = null
     var mainBattery: List<String>? = null
+    val catalog = AppCatalog()
+    val icons = HashMap<String, Bitmap>()
     var send: ((String) -> Unit)? = null
     val listeners = mutableSetOf<() -> Unit>()
 
