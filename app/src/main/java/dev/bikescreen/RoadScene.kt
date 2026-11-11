@@ -73,6 +73,12 @@ internal class RoadScene(ctx: Context) : View(ctx) {
     private val path = Path()
     private val box = RectF()
     private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    /** Paints only onto pixels already drawn in the layer (the bike): glare and tyre streaks. */
+    private val atop = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.SRC_ATOP)
+    }
+    private val mesh = FloatArray((MESH_X + 1) * (MESH_Y + 1) * 2)
+    private fun smooth(a: Float, b: Float, x: Float) = ((x - a) / (b - a)).coerceIn(0f, 1f).let { it * it * (3 - 2 * it) }
     private var scroll = 0f
     private var ride = 0f
     private var bend = 0f
@@ -416,15 +422,67 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         c.save()
         c.translate(bx + buzz, by - abs(bob)); c.rotate(weave)
         box.set(-wid / 2, -hgt, wid / 2, 0f)
-        // each frame is tilted by whatever its painted lean is short of the real lean
+        val amp = sp * 1.6f * s // how far the leathers flap
+        // each frame is tilted by whatever its painted lean is short of the real lean; at speed it's
+        // drawn through a mesh whose back-and-shoulders band ripples (helmet and bike stay rigid)
         fun frame(k: Int, alpha: Int) {
             c.save(); c.rotate(lean - (k * step - 45f))
-            bmpPaint.alpha = alpha; c.drawBitmap(cyc(k), null, box, bmpPaint)
+            bmpPaint.alpha = alpha
+            if (amp > 0.3f) {
+                var idx = 0
+                for (yy in 0..MESH_Y) {
+                    val v = yy / MESH_Y.toFloat()
+                    val band = smooth(0.14f, 0.24f, v) * (1f - smooth(0.48f, 0.66f, v))
+                    for (xx in 0..MESH_X) {
+                        val u = xx / MESH_X.toFloat()
+                        val edge = 0.4f + 1.2f * abs(u - 0.5f) // the suit's edges flap more than the spine
+                        val wave = sin(ride * 20.0 - v * 14.0 + u * 3.0).toFloat() // ripples run down the back
+                        mesh[idx++] = box.left + u * wid + wave * amp * band * edge
+                        mesh[idx++] = box.top + v * hgt + cos(ride * 17.0 + u * 5.0).toFloat() * amp * 0.4f * band * edge
+                    }
+                }
+                c.drawBitmapMesh(cyc(k), MESH_X, MESH_Y, mesh, 0, null, 0, bmpPaint)
+            } else c.drawBitmap(cyc(k), null, box, bmpPaint)
             c.restore()
         }
+        val fx = sp > 0.05f // speed effects on; drawn into a layer so they only touch the bike's pixels
+        val layer = if (fx) c.saveLayer(-wid, -hgt * 1.3f, wid, hgt * 0.3f, null) else -1
         if (underAlpha > 0.02f) frame(i0, (underAlpha * 255).toInt())
         if (mix > 0.02f) frame(i0 + 1, (mix * 255).toInt())
         bmpPaint.alpha = 255
+        if (fx) {
+            // glare sweeping over the bike: each passing streetlight after dark, a slow sun glint by day
+            val sweep = if (light == Daylight.DAY) (ride * 0.35f) % 1.8f else ((scroll * 6f) % 1f) * 1.4f
+            val gy = -hgt + sweep * hgt * 1.2f
+            val glare = if (light == Daylight.DAY) 0xFFFFFF or ((0x70 * sp).toInt().coerceAtMost(0x70) shl 24)
+                else 0xFFD9A0 or ((0xA0 * sp).toInt().coerceAtMost(0xA0) shl 24)
+            atop.shader = LinearGradient(-wid * 0.2f, gy - hgt * 0.12f, wid * 0.2f, gy + hgt * 0.12f,
+                intArrayOf(glare and 0xFFFFFF, glare, glare and 0xFFFFFF), null, CLAMP)
+            c.drawRect(-wid, -hgt * 1.3f, wid, hgt * 0.3f, atop)
+            atop.shader = null
+            // the rear tyre spinning: tread streaks running up it, reshuffled each drawing like a blur
+            c.save(); c.rotate(lean)
+            var seed = (ride * FPS).toInt() * 1103515245 + 7
+            fun rnd(): Float { seed = seed * 1103515245 + 12345; return ((seed ushr 8) and 0xFFFF) / 65535f }
+            val tyreH = hgt * 0.40f; val tyreW = hgt * 0.16f
+            atop.color = 0xFFFFFF or ((0x66 * sp).toInt().coerceAtMost(0x66) shl 24)
+            atop.strokeWidth = 1.3f * d
+            repeat(6) {
+                val yy = -tyreH * (0.1f + rnd() * 0.85f); val half = tyreW * (0.25f + rnd() * 0.2f)
+                c.drawLine(-half, yy, half, yy, atop)
+            }
+            c.restore()
+            c.restoreToCount(layer)
+            // wind streaming past the rider's sides
+            ink.color = 0xFFFFFF or ((0x55 * sp).toInt().coerceAtMost(0x55) shl 24); ink.strokeWidth = 1.2f * d
+            repeat((sp * 10).toInt()) {
+                val side = if (it % 2 == 0) -1f else 1f
+                val x = side * wid * (0.30f + rnd() * 0.16f)
+                val y0 = -hgt * (0.95f - rnd() * 0.5f)
+                c.drawLine(x, y0, x + side * wid * 0.03f, y0 + hgt * (0.12f + sp * 0.25f), ink)
+            }
+            ink.color = INK
+        }
         c.rotate(lean - (front * step - 45f))
         if (light != Daylight.DAY) set.tailLights[front]?.let { (fx, fy) ->
             val x = box.left + fx * wid; val y = box.top + fy * hgt; val r = 30 * s
@@ -481,5 +539,8 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         const val MAX_ROLL = 18f
         /** Painted bike height in scene units (times the scene scale = pixels). */
         const val SPRITE_UNITS = 132f
+        /** Mesh used to ripple the leathers at speed. */
+        const val MESH_X = 6
+        const val MESH_Y = 12
     }
 }
