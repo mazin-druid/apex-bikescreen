@@ -33,6 +33,9 @@ import android.widget.Toast
  * "Apps" slides up the launcher — a premium grid of the main phone's apps.
  * The bike phone never opens its own apps.
  */
+/** Level lean hides above this: real riding, not GPS drift while parked indoors. */
+private const val LEVEL_MAX_KMH = 15
+
 class BikeActivity : Activity() {
     private lateinit var root: FrameLayout
     private lateinit var screen: ProjectionScreen
@@ -130,7 +133,7 @@ class BikeActivity : Activity() {
     /** "Level": the bike is upright and still right now — remember that as 0°. */
     private fun levelLean() {
         val msg = when {
-            rideStats.moving -> "Stop first, then level"
+            (BikeState.speed ?: 0) >= LEVEL_MAX_KMH -> "Stop first, then level"
             !leanEst.level() -> "Hold the bike still and upright, then tap Level again"
             else -> { saveLevel(); "Level set: this is upright" }
         }
@@ -759,7 +762,9 @@ class BikeActivity : Activity() {
                 }
                 updateRideUi()
             }
-            levelPill?.visibility = if (rideStats.moving || mapMode) View.GONE else View.VISIBLE
+            // GPS drifts above walking pace indoors, so only clearly riding hides it; level() itself
+            // refuses unless the phone is physically still
+            levelPill?.visibility = if ((BikeState.speed ?: 0) >= LEVEL_MAX_KMH || mapMode) View.GONE else View.VISIBLE
             main.postDelayed(this, 1000)
         }
     }
