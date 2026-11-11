@@ -57,6 +57,17 @@ class MainLinkService : Service() {
     private val queue = LinkedHashSet<Char>() // message types waiting to be sent
     private var writing = false // Android allows one GATT operation at a time
     private var retries = 0
+
+    /** The bike says "PING" every 5 s. Silence for 15 s means its app is gone even if Bluetooth looks up. */
+    private var lastBikeSeen = 0L
+    private val watchdog = object : Runnable {
+        override fun run() {
+            if (MainState.connectedId != null && SystemClock.elapsedRealtime() - lastBikeSeen > 15_000) {
+                drop("Lost the bike screen, searching…")
+            }
+            handler.postDelayed(this, 5000)
+        }
+    }
     private var scanning = false
     private var telephony: TelephonyManager? = null
     private var callWatcher: TelephonyCallback? = null
@@ -93,6 +104,7 @@ class MainLinkService : Service() {
         watchSpeed()
         status("Looking for bike screens…")
         updateScan()
+        handler.postDelayed(watchdog, 5000)
     }
 
     private fun hasLocation() =
@@ -241,6 +253,7 @@ class MainLinkService : Service() {
         saved.put(id, name, g.device.address)
         MainState.connectingId = null
         MainState.connectedId = id
+        lastBikeSeen = SystemClock.elapsedRealtime()
         status("Connected to $name")
         ProjectionHost.advertise() // fresh IP/secret before the snapshot goes out
         queue.addAll(MainState.latest.keys) // full snapshot
@@ -299,6 +312,8 @@ class MainLinkService : Service() {
 
     private fun command(value: ByteArray) {
         val cmd = value.toString(Charsets.UTF_8)
+        handler.post { lastBikeSeen = SystemClock.elapsedRealtime() } // anything from the bike proves it's alive
+        if (cmd == "PING") return
         if (cmd.startsWith("H|")) {
             val p = cmd.split('|')
             if (p.size >= 3) handler.post { MainWifi.join(this, p[1], p[2]) { handler.post { ProjectionHost.advertise() } } }

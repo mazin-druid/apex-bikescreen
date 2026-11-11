@@ -45,6 +45,14 @@ class BikeLinkService : Service() {
     private var inFlight = false // one notification at a time
     private var advertising = false
 
+    /** "I'm alive" every 5 s while linked, so the main phone notices if this app goes away. */
+    private val ping = object : Runnable {
+        override fun run() {
+            if (phone != null && "PING" !in outbox) { outbox.add("PING"); pump() }
+            handler.postDelayed(this, 5000)
+        }
+    }
+
     override fun onBind(intent: Intent?) = null
 
     override fun onCreate() {
@@ -52,6 +60,7 @@ class BikeLinkService : Service() {
         startForeground(2, serviceNotification("Starting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         bt = getSystemService(BluetoothManager::class.java)
         BikeState.name = screenName()
+        handler.postDelayed(ping, 5000)
         AppStore.init(this)
         BikeState.send = { cmd ->
             if (outbox.size < 10) outbox.add(cmd) // ignore button mashing while disconnected
