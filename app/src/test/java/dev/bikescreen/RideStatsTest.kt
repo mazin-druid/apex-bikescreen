@@ -72,6 +72,16 @@ class RideStatsTest {
         assertEquals(RideProfile.SUPERBIKE, RideProfile.of("SUPERBIKE"))
     }
 
+    @Test fun maxLeanOnlyCountsWhileMoving() {
+        val s = RideStats()
+        s.update(0, 0); s.lean(-12f) // side stand: ignored
+        assertEquals(0, s.maxLeanLeft)
+        s.update(40, 1000)
+        s.lean(-31.6f); s.lean(-20f); s.lean(25f)
+        assertEquals(32, s.maxLeanLeft)
+        assertEquals(25, s.maxLeanRight)
+    }
+
     @Test fun topSpeedIsJustRecorded() {
         val s = RideStats()
         ride(s, 20, 25, 30, 33, 30, 25)

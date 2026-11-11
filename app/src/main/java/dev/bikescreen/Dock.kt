@@ -94,6 +94,48 @@ class BikeActivity : Activity() {
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var profile = RideProfile.STREET
     private var rideStats = RideStats()
+
+    // lean angle from this phone's gyro (it's bolted to the bike); see LeanEstimator
+    private val leanEst = LeanEstimator()
+    private var lastGyroNs = 0L
+    private var levelPill: View? = null
+    private lateinit var stopLean: TextView
+    private val leanSensors = object : android.hardware.SensorEventListener {
+        override fun onSensorChanged(e: android.hardware.SensorEvent) {
+            val v = e.values
+            if (e.sensor.type == android.hardware.Sensor.TYPE_ACCELEROMETER) { leanEst.onAccel(v[0], v[1], v[2]); return }
+            val dt = if (lastGyroNs == 0L) 0f else (e.timestamp - lastGyroNs) / 1e9f
+            lastGyroNs = e.timestamp
+            leanEst.onGyro(v[0], v[1], v[2], dt, (BikeState.speed ?: 0) / 3.6f)
+            if (!leanEst.calibrated) return
+            rideStats.lean(leanEst.lean)
+            // a simulated lean from the main phone wins (bench testing)
+            if (BikeState.lean == null && ::roadScene.isInitialized) roadScene.measuredLean = leanEst.lean
+        }
+        override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) = Unit
+    }
+
+    private fun startLeanSensors() {
+        val sm = getSystemService(android.hardware.SensorManager::class.java) ?: return
+        lastGyroNs = 0L
+        for (type in intArrayOf(android.hardware.Sensor.TYPE_ACCELEROMETER, android.hardware.Sensor.TYPE_GYROSCOPE)) {
+            sm.getDefaultSensor(type)?.let { sm.registerListener(leanSensors, it, android.hardware.SensorManager.SENSOR_DELAY_GAME, main) }
+        }
+    }
+
+    /** "Level": the bike is upright and still right now — remember that as 0°. */
+    private fun levelLean() {
+        val msg = when {
+            rideStats.moving -> "Stop first, then level"
+            !leanEst.level() -> "Hold the bike still and upright, then tap Level again"
+            else -> {
+                val u = leanEst.upVector!!
+                getSharedPreferences("bikescreen", MODE_PRIVATE).edit().putString("leanUp", u.joinToString(",")).apply()
+                "Level set: this is upright"
+            }
+        }
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
     private lateinit var gauge: SpeedGauge
     private lateinit var smoothScore: TextView
     private lateinit var smoothCaption: TextView
@@ -130,6 +172,9 @@ class BikeActivity : Activity() {
         mapMode = getSharedPreferences("bikescreen", MODE_PRIVATE).getBoolean("mapMode", false)
         profile = RideProfile.of(getSharedPreferences("bikescreen", MODE_PRIVATE).getString("rideProfile", null))
         rideStats = RideStats(profile.harshAccel, profile.harshBrake)
+        getSharedPreferences("bikescreen", MODE_PRIVATE).getString("leanUp", null)
+            ?.split(',')?.mapNotNull { it.toFloatOrNull() }?.takeIf { it.size == 3 }
+            ?.let { leanEst.setUp(it.toFloatArray()) }
         build()
         if (mapMode) showMapOnHome()
         startForegroundService(Intent(this, BikeLinkService::class.java))
@@ -151,11 +196,13 @@ class BikeActivity : Activity() {
         registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         window.insetsController?.hide(WindowInsets.Type.statusBars())
         main.removeCallbacks(rideTick); main.post(rideTick)
+        startLeanSensors()
         render()
     }
 
     override fun onStop() {
         BikeState.listeners.remove(render)
+        getSystemService(android.hardware.SensorManager::class.java)?.unregisterListener(leanSensors)
         runCatching { unregisterReceiver(battery) } // never crash if it wasn't registered
         main.removeCallbacks(rideTick)
         super.onStop()
@@ -495,8 +542,15 @@ class BikeActivity : Activity() {
                 setOnLongClickListener { exit(); true }
             }, LinearLayout.LayoutParams(-2, -2))
         }
-        val hint = text(13f, Palette.DIM, lines = 1).apply {
-            text = "Tap to open · hold to pin"; setPadding(dp(22), 0, dp(20), dp(8))
+        val hint = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(22), 0, dp(20), dp(8))
+            addView(text(13f, Palette.DIM, lines = 1).apply { text = "Tap to open · hold to pin" }, LinearLayout.LayoutParams(0, -2, 1f))
+            // lean angle: park upright and still, tap Level (hidden while riding)
+            levelPill = pill("Level lean", Palette.CARD, 14f, Palette.DIM) { levelLean() }.apply {
+                setPadding(dp(16), dp(8), dp(16), dp(8))
+            }
+            addView(levelPill, LinearLayout.LayoutParams(-2, -2))
         }
         val scroll = ScrollView(this).apply {
             isFillViewport = true
@@ -679,6 +733,7 @@ class BikeActivity : Activity() {
                 }
                 updateRideUi()
             }
+            levelPill?.visibility = if (rideStats.moving) View.GONE else View.VISIBLE
             main.postDelayed(this, 1000)
         }
     }
@@ -800,7 +855,7 @@ class BikeActivity : Activity() {
             rotation = -4f // the slanted title of a 90s eyecatch
             setShadowLayer(0.01f, dp(3).toFloat(), dp(4).toFloat(), 0xFF0A0B0D.toInt())
         }
-        stopTop = stat("Top km/h"); stopSmooth = stat("Smooth"); stopTime = stat("Minutes")
+        stopTop = stat("Top km/h"); stopSmooth = stat("Smooth"); stopTime = stat("Minutes"); stopLean = stat("Max lean°")
         fun col(v: TextView) = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
@@ -813,9 +868,10 @@ class BikeActivity : Activity() {
             setPadding(dp(22), dp(16), dp(22), dp(18))
             addView(stopVerdict, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(12) })
             addView(LinearLayout(context).apply {
-                addView(col(stopTop), LinearLayout.LayoutParams(dp(92), -2))
-                addView(col(stopSmooth), LinearLayout.LayoutParams(dp(92), -2))
-                addView(col(stopTime), LinearLayout.LayoutParams(dp(92), -2))
+                addView(col(stopTop), LinearLayout.LayoutParams(dp(80), -2))
+                addView(col(stopSmooth), LinearLayout.LayoutParams(dp(80), -2))
+                addView(col(stopTime), LinearLayout.LayoutParams(dp(80), -2))
+                addView(col(stopLean), LinearLayout.LayoutParams(dp(80), -2)) // hidden until the lean is levelled
             })
         }
         return FrameLayout(this).apply {
@@ -844,6 +900,9 @@ class BikeActivity : Activity() {
         countUp(stopTop, st.topKmh)
         countUp(stopSmooth, st.smooth)
         countUp(stopTime, (st.movingMs / 60_000L).toInt())
+        val maxLean = maxOf(st.maxLeanLeft, st.maxLeanRight)
+        (stopLean.parent as View).visibility = if (maxLean > 0) View.VISIBLE else View.GONE
+        countUp(stopLean, maxLean)
         main.removeCallbacks(hideStop)
         main.postDelayed(hideStop, 12_000)
     }
@@ -1046,7 +1105,7 @@ class BikeActivity : Activity() {
         speedView.text = kmh?.toString() ?: "0"
         gauge.setSpeed(kmh, profile.gaugeMax)
         roadScene.speed = ((kmh ?: 0).toFloat() / profile.gaugeMax).coerceIn(0f, 1f)
-        roadScene.measuredLean = BikeState.lean?.toFloat()
+        roadScene.measuredLean = BikeState.lean?.toFloat() ?: leanEst.lean.takeIf { leanEst.calibrated }
         // speed lines grow with speed (as a share of this bike's range), only while actually moving
         speedLines.setIntensity(if (kmh != null && kmh >= RideStats.MOVING_KMH && openPkg == null) kmh.toFloat() / profile.gaugeMax * 0.9f else 0f)
         speedView.setTextColor(if (kmh == null) Palette.DIM else Palette.TEXT) // dim 0 until GPS has a fix

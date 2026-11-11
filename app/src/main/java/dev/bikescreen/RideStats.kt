@@ -27,11 +27,24 @@ class RideStats(
     var streakMs = 0L
         private set
 
+    /** Deepest lean each way while moving, degrees (both positive). */
+    var maxLeanLeft = 0
+        private set
+    var maxLeanRight = 0
+        private set
+
     private var lastKmh = -1
     private var lastT = 0L
     private var recoverMs = 0L
 
     val moving get() = lastKmh >= MOVING_KMH
+
+    /** Lean in degrees, right positive. Only counts while moving (the side stand isn't a corner). */
+    fun lean(deg: Float) {
+        if (!moving) return
+        val d = kotlin.math.round(deg).toInt()
+        if (d < 0) maxLeanLeft = max(maxLeanLeft, -d) else maxLeanRight = max(maxLeanRight, d)
+    }
 
     fun update(kmh: Int, tMs: Long): Event {
         var event = Event.NONE
