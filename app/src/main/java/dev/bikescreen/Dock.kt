@@ -89,6 +89,24 @@ class BikeActivity : Activity() {
     private var railMoon: View? = null
     private var homeMoon: View? = null
     private var lastPhoneDark: Boolean? = null
+
+    // ride game (rewards smooth riding, never speed)
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private var profile = RideProfile.STREET
+    private var rideStats = RideStats()
+    private lateinit var gauge: SpeedGauge
+    private lateinit var smoothScore: TextView
+    private lateinit var smoothCaption: TextView
+    private lateinit var speedLines: SpeedLines
+    private lateinit var approachBar: View
+    private lateinit var stopCard: FrameLayout
+    private lateinit var stopVerdict: TextView
+    private lateinit var stopTop: TextView
+    private lateinit var stopSmooth: TextView
+    private lateinit var stopTime: TextView
+    private var lastManeuver: String? = null
+    private var maneuverMax = 0.0
+    private var pulse: android.animation.ValueAnimator? = null
     private var lastPinnedKey = ""
     private var bikeBattery = "--"
     private val render = { render() }
@@ -111,6 +129,8 @@ class BikeActivity : Activity() {
         window.navigationBarColor = Palette.BG
         AppStore.init(this)
         mapMode = getSharedPreferences("bikescreen", MODE_PRIVATE).getBoolean("mapMode", false)
+        profile = RideProfile.of(getSharedPreferences("bikescreen", MODE_PRIVATE).getString("rideProfile", null))
+        rideStats = RideStats(profile.harshAccel, profile.harshBrake)
         build()
         if (mapMode) showMapOnHome()
         startForegroundService(Intent(this, BikeLinkService::class.java))
@@ -131,12 +151,14 @@ class BikeActivity : Activity() {
         BikeState.listeners.add(render)
         registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         window.insetsController?.hide(WindowInsets.Type.statusBars())
+        main.removeCallbacks(rideTick); main.post(rideTick)
         render()
     }
 
     override fun onStop() {
         BikeState.listeners.remove(render)
         runCatching { unregisterReceiver(battery) } // never crash if it wasn't registered
+        main.removeCallbacks(rideTick)
         super.onStop()
     }
 
@@ -239,16 +261,18 @@ class BikeActivity : Activity() {
             addView(batteryPhone, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
             addView(batteryBike, LinearLayout.LayoutParams(-2, -2))
         }
-        // The speed: an instrument, so it's the biggest number on the screen after the turn distance.
-        speedView = text(if (landscape) 46f else 26f, Palette.TEXT, bold = true, lines = 1).apply {
+        // The speed sits inside a cel-shaded gauge; the number gets a hard ink shadow like a title card.
+        speedView = text(if (landscape) 34f else 22f, Palette.TEXT, bold = true, lines = 1).apply {
             includeFontPadding = false
             letterSpacing = -0.02f
-            if (!landscape) {
-                background = rounded(0xE6121519.toInt(), 16)
-                setPadding(dp(14), dp(6), dp(14), dp(6))
-                elevation = dp(4).toFloat()
-            }
+            gravity = Gravity.CENTER
+            setShadowLayer(0.01f, dp(2).toFloat(), dp(3).toFloat(), 0xFF0A0B0D.toInt())
         }
+        gauge = SpeedGauge(this)
+        smoothScore = text(if (landscape) 30f else 16f, Palette.GREEN, bold = true, lines = 1).apply {
+            setShadowLayer(0.01f, dp(2).toFloat(), dp(2).toFloat(), 0xFF0A0B0D.toInt())
+        }
+        smoothCaption = text(13f, Palette.DIM, lines = 1)
 
         navArrow = Icon(this, "turn_straight").apply { tint = Palette.INK }
         navDist = text(if (landscape) 60f else 70f, Palette.INK, bold = true, lines = 1).apply {
@@ -309,9 +333,20 @@ class BikeActivity : Activity() {
         pinnedStrip = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
         val hero = buildTopCell() // the live map or the road sign — the thing you ride by
+        // gauge with the number (and km/h) centred inside it
+        fun cluster(size: Int) = FrameLayout(this).apply {
+            addView(gauge, FrameLayout.LayoutParams(-1, -1))
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                addView(speedView, LinearLayout.LayoutParams(-2, -2))
+                addView(text(if (landscape) 11f else 9f, Palette.DIM, bold = true).apply { text = "km/h" })
+            }, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+            minimumWidth = dp(size); minimumHeight = dp(size)
+        }
+
         val body = if (landscape) {
             // Two columns: the hero gets full height on the left; glanceable things on the right.
-            val unit = text(17f, Palette.DIM, bold = true).apply { text = "km/h" }
             LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(dp(12), dp(2), dp(12), dp(12))
@@ -319,19 +354,30 @@ class BikeActivity : Activity() {
                 addView(LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
                     addView(LinearLayout(context).apply {
-                        gravity = Gravity.BOTTOM
-                        setPadding(dp(6), 0, 0, 0)
-                        addView(speedView)
-                        addView(unit, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8); bottomMargin = dp(9) })
-                    }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-                    addView(nowPlaying, LinearLayout.LayoutParams(-1, mediaHeight).apply { bottomMargin = dp(10) })
+                        gravity = Gravity.CENTER_VERTICAL
+                        addView(cluster(100), LinearLayout.LayoutParams(dp(100), dp(100)))
+                        addView(LinearLayout(context).apply {
+                            orientation = LinearLayout.VERTICAL
+                            addView(smoothScore); addView(smoothCaption)
+                        }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(14) })
+                    }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
+                    addView(nowPlaying, LinearLayout.LayoutParams(-1, mediaHeight).apply { bottomMargin = dp(8) })
                     addView(pinnedStrip, LinearLayout.LayoutParams(-1, 0, 1f))
                 }, LinearLayout.LayoutParams(0, -1, 1f))
             }
         } else {
-            // Portrait: the hero takes all the height it can; speed rides on it as a badge.
-            hero.addView(speedView, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
-                val m = dp(12); setMargins(m, m, m, m)
+            // Portrait: the hero takes all the height it can; the gauge and smooth score ride on it.
+            hero.addView(LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(cluster(78), LinearLayout.LayoutParams(dp(78), dp(78)))
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    background = rounded(0xE6121519.toInt(), 12)
+                    setPadding(dp(10), dp(4), dp(10), dp(4))
+                    addView(smoothScore); addView(smoothCaption)
+                }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+            }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
+                val m = dp(10); setMargins(m, m, m, m)
             })
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -434,6 +480,15 @@ class BikeActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(20), dp(18), dp(20), dp(10))
             addView(text(26f, Palette.TEXT, bold = true).apply { text = "Apps" }, LinearLayout.LayoutParams(0, -2, 1f))
+            // which bike: sets the gauge range and what counts as harsh
+            addView(pill("Bike: ${profile.label}", Palette.CARD, 15f, Palette.DIM) {}.apply {
+                setPadding(dp(18), dp(10), dp(18), dp(10))
+                setOnClickListener {
+                    val p = cycleProfile()
+                    text = "Bike: ${p.label}"
+                    Toast.makeText(this@BikeActivity, "${p.label}: gauge to ${p.gaugeMax} km/h", Toast.LENGTH_SHORT).show()
+                }
+            }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
             addView(pill("Home", Palette.RAISED, 15f) { goHome(); closeLauncher() }.apply {
                 setPadding(dp(18), dp(10), dp(18), dp(10))
             }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
@@ -610,6 +665,95 @@ class BikeActivity : Activity() {
         arrive(dashboard)
     }
 
+    // ---------- the ride game: smooth riding scores, speed never does ----------
+
+    /** Once a second: feed the speed into the stats and react to what happened. */
+    private val rideTick = object : Runnable {
+        override fun run() {
+            BikeState.speed?.let { kmh ->
+                when (rideStats.update(kmh, android.os.SystemClock.elapsedRealtime())) {
+                    RideStats.Event.HARSH_ACCEL, RideStats.Event.HARSH_BRAKE -> {
+                        // a short amber flash on the gauge, nothing more — no drama while moving
+                        gauge.tone = Palette.AMBER
+                        main.removeCallbacks(calm); main.postDelayed(calm, 2500)
+                    }
+                    RideStats.Event.STOPPED -> if (rideStats.movingMs >= 60_000 && openPkg == null) showStopCard()
+                    RideStats.Event.MOVING -> hideStopCard()
+                    else -> Unit
+                }
+                updateRideUi()
+            }
+            main.postDelayed(this, 1000)
+        }
+    }
+
+    private val calm = Runnable { gauge.tone = Palette.GREEN }
+
+    private fun updateRideUi() {
+        val sm = rideStats.smooth
+        smoothScore.text = sm.toString()
+        smoothScore.setTextColor(when { sm >= 85 -> Palette.GREEN; sm >= 70 -> Palette.AMBER; else -> Palette.RED })
+        val streakMin = rideStats.streakMs / 60_000
+        smoothCaption.text = if (streakMin >= 1) "smooth, $streakMin min streak" else "smooth"
+    }
+
+    /** The turn sign comes alive: a new instruction slides in, the bar fills, the arrow pulses close in. */
+    private fun animateTurn(step: Maneuver.Step) {
+        if (step.instruction != lastManeuver) {
+            val first = lastManeuver == null
+            lastManeuver = step.instruction
+            maneuverMax = 0.0
+            if (!first) {
+                navCard.translationX = dp(70).toFloat(); navCard.alpha = 0f
+                navCard.animate().translationX(0f).alpha(1f).setDuration(480).setInterpolator(Motion.spring).withLayer().start()
+                speedLines.burst()
+            }
+        }
+        val m = Maneuver.meters(step.distance)
+        if (m == null) {
+            approachBar.visibility = View.GONE
+            stopPulse()
+            return
+        }
+        if (m > maneuverMax) maneuverMax = m
+        approachBar.visibility = View.VISIBLE
+        approachBar.animate().scaleX((1 - m / maneuverMax).toFloat().coerceIn(0.02f, 1f))
+            .setDuration(450).setInterpolator(Motion.arrive).start()
+        if (m <= 80) startPulse() else stopPulse()
+    }
+
+    private fun clearTurn() {
+        lastManeuver = null
+        approachBar.visibility = View.GONE
+        stopPulse()
+    }
+
+    private fun startPulse() {
+        if (pulse?.isRunning == true) return
+        pulse = android.animation.ValueAnimator.ofFloat(1f, 1.16f).apply {
+            duration = 420
+            repeatMode = android.animation.ValueAnimator.REVERSE
+            repeatCount = android.animation.ValueAnimator.INFINITE
+            addUpdateListener { val v = it.animatedValue as Float; navArrow.scaleX = v; navArrow.scaleY = v }
+            start()
+        }
+    }
+
+    private fun stopPulse() {
+        pulse?.cancel(); pulse = null
+        navArrow.scaleX = 1f; navArrow.scaleY = 1f
+    }
+
+    /** 125 cc / Street / Superbike: gauge range and what counts as harsh. */
+    private fun cycleProfile(): RideProfile {
+        profile = profile.next()
+        getSharedPreferences("bikescreen", MODE_PRIVATE).edit().putString("rideProfile", profile.name).apply()
+        rideStats = RideStats(profile.harshAccel, profile.harshBrake) // a fresh ride with the new bike's rules
+        updateRideUi()
+        render()
+        return profile
+    }
+
     /** Top of the home screen: the road-sign card, or the live map. Toggle sits in the corner. */
     private fun buildTopCell(): FrameLayout {
         mapHolder = FrameLayout(this).apply {
@@ -634,13 +778,106 @@ class BikeActivity : Activity() {
         }
         return FrameLayout(this).apply {
             addView(navCard, FrameLayout.LayoutParams(-1, -1))
+            // approach bar: fills as the turn gets closer
+            approachBar = View(context).apply {
+                background = rounded(0x990A0B0D.toInt(), 3)
+                pivotX = 0f
+                scaleX = 0f
+                visibility = View.GONE
+            }
+            addView(approachBar, FrameLayout.LayoutParams(-1, dp(7), Gravity.BOTTOM).apply {
+                setMargins(dp(22), 0, dp(22), dp(16))
+            })
             addView(mapHolder, FrameLayout.LayoutParams(-1, -1))
+            // speed lines streak in from the edges over the sign / map
+            speedLines = SpeedLines(context)
+            addView(speedLines, FrameLayout.LayoutParams(-1, -1))
             addView(turnChip, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
                 val m = dp(10); setMargins(m, m, m, m)
             })
             addView(mapToggle, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
                 val m = dp(10); setMargins(m, m, m, m)
             })
+            stopCard = buildStopCard()
+            addView(stopCard, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        }
+    }
+
+    /** The "episode result" card shown when you stop: slanted title, counting stats, halftone tone. */
+    private fun buildStopCard(): FrameLayout {
+        fun stat(label: String) = text(if (landscape) 30f else 26f, Palette.TEXT, bold = true, lines = 1).apply {
+            gravity = Gravity.CENTER
+            setShadowLayer(0.01f, dp(2).toFloat(), dp(2).toFloat(), 0xFF0A0B0D.toInt())
+            tag = label
+        }
+        stopVerdict = text(if (landscape) 34f else 30f, Palette.SIGN, bold = true, lines = 1).apply {
+            gravity = Gravity.CENTER
+            rotation = -4f // the slanted title of a 90s eyecatch
+            setShadowLayer(0.01f, dp(3).toFloat(), dp(4).toFloat(), 0xFF0A0B0D.toInt())
+        }
+        stopTop = stat("Top km/h"); stopSmooth = stat("Smooth"); stopTime = stat("Minutes")
+        fun col(v: TextView) = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            addView(v)
+            addView(text(12f, Palette.DIM, bold = true).apply { text = v.tag as String; gravity = Gravity.CENTER })
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(22), dp(16), dp(22), dp(18))
+            addView(stopVerdict, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(12) })
+            addView(LinearLayout(context).apply {
+                addView(col(stopTop), LinearLayout.LayoutParams(dp(92), -2))
+                addView(col(stopSmooth), LinearLayout.LayoutParams(dp(92), -2))
+                addView(col(stopTime), LinearLayout.LayoutParams(dp(92), -2))
+            })
+        }
+        return FrameLayout(this).apply {
+            // ink-outlined cel panel over a halftone screen-tone
+            background = android.graphics.drawable.LayerDrawable(arrayOf(
+                GradientDrawable().apply { setColor(0xF2121519.toInt()); cornerRadius = dp(20).toFloat(); setStroke(dp(3), 0xFF0A0B0D.toInt()) },
+                Halftone(0x33FFC629, resources.displayMetrics.density),
+            ))
+            elevation = dp(10).toFloat()
+            visibility = View.GONE
+            isClickable = true
+            setOnClickListener { hideStopCard() }
+            addView(panel)
+        }
+    }
+
+    private fun showStopCard() {
+        val st = rideStats
+        stopVerdict.text = st.verdict()
+        stopCard.visibility = View.VISIBLE
+        stopCard.alpha = 0f; stopCard.scaleX = 0.82f; stopCard.scaleY = 0.82f; stopCard.rotation = 3f
+        stopCard.animate().alpha(1f).scaleX(1f).scaleY(1f).rotation(0f)
+            .setDuration(520).setInterpolator(Motion.spring).withLayer().start()
+        stopCard.impactFlash()
+        speedLines.burst()
+        countUp(stopTop, st.topKmh)
+        countUp(stopSmooth, st.smooth)
+        countUp(stopTime, (st.movingMs / 60_000L).toInt())
+        main.removeCallbacks(hideStop)
+        main.postDelayed(hideStop, 12_000)
+    }
+
+    private val hideStop = Runnable { hideStopCard() }
+
+    private fun hideStopCard() {
+        if (stopCard.visibility != View.VISIBLE) return
+        stopCard.animate().alpha(0f).scaleX(0.9f).scaleY(0.9f).setDuration(180).setInterpolator(Motion.leave)
+            .withEndAction { stopCard.visibility = View.GONE }.start()
+    }
+
+    /** Numbers tick up from zero — the score-tally beat. */
+    private fun countUp(v: TextView, to: Int) {
+        android.animation.ValueAnimator.ofInt(0, to).apply {
+            duration = 900
+            interpolator = Motion.arrive
+            addUpdateListener { v.text = (it.animatedValue as Int).toString() }
+            start()
         }
     }
 
@@ -749,6 +986,7 @@ class BikeActivity : Activity() {
 
         // the road sign
         if (!s.connected) {
+            clearTurn()
             navCard.background = keyBg(Palette.RAISED, 22)
             navArrow.visibility = View.GONE
             navDist.setTextColor(Palette.TEXT); navInstruction.setTextColor(Palette.DIM)
@@ -760,12 +998,14 @@ class BikeActivity : Activity() {
             navDist.setTextColor(Palette.INK); navInstruction.setTextColor(0xDD0C0E11.toInt())
             val nav = s.nav
             if (nav == null) {
+                clearTurn()
                 navArrow.visibility = View.GONE
                 navDist.textSize = 34f
                 navDist.text = "Ready to ride"
                 navInstruction.text = "Tap to open Maps, or pick an app below"
             } else {
                 val step = Maneuver.parse(nav.getOrElse(1) { "" }, nav.getOrElse(2) { "" })
+                animateTurn(step)
                 navArrow.visibility = if (step.kind == Maneuver.Kind.NONE) View.GONE else View.VISIBLE
                 navArrow.kind = "turn_" + step.kind.name.lowercase()
                 if (step.distance.isNotEmpty()) {
@@ -808,7 +1048,11 @@ class BikeActivity : Activity() {
 
         // riding speed (from the main phone's GPS); blank until we have a fix
         val kmh = s.speed
-        speedView.text = when { kmh == null && landscape -> "0"; kmh == null -> ""; landscape -> "$kmh"; else -> "$kmh km/h" }
+        // number only: the gauge itself carries "km/h"
+        speedView.text = kmh?.toString() ?: "0"
+        gauge.setSpeed(kmh, profile.gaugeMax)
+        // speed lines grow with speed (as a share of this bike's range), only while actually moving
+        speedLines.setIntensity(if (kmh != null && kmh >= RideStats.MOVING_KMH && openPkg == null) kmh.toFloat() / profile.gaugeMax * 0.9f else 0f)
         speedView.setTextColor(if (kmh == null) Palette.DIM else Palette.TEXT) // dim 0 until GPS has a fix
         speedView.visibility = if (kmh == null && !landscape) View.GONE else View.VISIBLE
         railSpeed.text = kmh?.let { "$it km/h" } ?: ""

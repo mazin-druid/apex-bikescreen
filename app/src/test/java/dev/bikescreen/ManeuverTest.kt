@@ -38,6 +38,15 @@ class ManeuverTest {
         assertEquals(Maneuver.Kind.NONE, Maneuver.kind("Rerouting…"))
     }
 
+    @Test fun metersFromAnyUnit() {
+        assertEquals(200.0, Maneuver.meters("200 m")!!, 0.01)
+        assertEquals(1200.0, Maneuver.meters("1.2 km")!!, 0.01)
+        assertEquals(1200.0, Maneuver.meters("1,2 km")!!, 0.01)
+        assertEquals(106.68, Maneuver.meters("350 ft")!!, 0.01)
+        assertEquals(482.8, Maneuver.meters("0.3 mi")!!, 0.1)
+        assertEquals(null, Maneuver.meters("Turn left"))
+    }
+
     @Test fun noDistance() {
         assertEquals(
             Maneuver.Step("", "Rerouting…", Maneuver.Kind.NONE),

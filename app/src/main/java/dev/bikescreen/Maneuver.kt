@@ -29,6 +29,19 @@ object Maneuver {
         return Step(distance, instruction, kind(instruction))
     }
 
+    /** "200 m" → 200.0, "1.2 km" → 1200.0, "350 ft" → 106.68; null if there's no distance. */
+    fun meters(distance: String): Double? {
+        val m = Regex("""(\d+(?:[.,]\d+)?)\s*(km|mi|yd|ft|m)\b""", RegexOption.IGNORE_CASE).find(distance) ?: return null
+        val v = m.groupValues[1].replace(',', '.').toDoubleOrNull() ?: return null
+        return when (m.groupValues[2].lowercase()) {
+            "km" -> v * 1000
+            "mi" -> v * 1609.344
+            "yd" -> v * 0.9144
+            "ft" -> v * 0.3048
+            else -> v
+        }
+    }
+
     fun kind(text: String): Kind {
         val s = text.lowercase()
         return when {
