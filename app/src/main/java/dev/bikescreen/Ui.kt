@@ -460,16 +460,26 @@ class MainActivity : Activity() {
 
             addView(heading("Setup"))
             addView(card().apply { steps.forEach { addView(it.view) } }, wrap())
+
+            // Big, obvious: black this phone out for riding (keeps it awake so the bike keeps working).
+            addView(pill("Turn screen off for riding", Palette.SIGN, 18f, Palette.INK) {
+                startActivity(Intent(this@MainActivity, RideBlankActivity::class.java))
+            }, wrap().apply { topMargin = dp(4) })
+            addView(text(13f, Palette.DIM, lines = 2).apply {
+                text = "Looks off, uses almost no power, and your apps keep running on the bike. Long-press it to wake this phone."
+                setPadding(dp(6), dp(2), dp(6), 0)
+            }, wrap(0))
+
             // how the apps reach the bike: Auto / Shizuku (screen off) / Mirror (every phone)
             addView(pill("Apps route: ${ProjectionHost.route(context).label}", Palette.RAISED, 16f) {}.apply {
                 setOnClickListener {
                     val r = ProjectionHost.nextRoute(this@MainActivity)
-                    text = "Apps route: ${r.label}"
                     Toast.makeText(this@MainActivity, when (r) {
                         ProjectionHost.Route.AUTO -> "Auto: Shizuku when this phone allows it, otherwise Mirror"
                         ProjectionHost.Route.SHIZUKU -> "Shizuku: phone screen can be off (needs Shizuku running)"
                         ProjectionHost.Route.MIRROR -> "Mirror: works on every phone, one Start tap per ride"
                     }, Toast.LENGTH_LONG).show()
+                    showMain() // rebuild so the steps match the new route (e.g. hide Touch control in Shizuku)
                 }
             }, wrap())
 
