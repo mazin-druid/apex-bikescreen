@@ -102,6 +102,11 @@ class MainLinkService : Service() {
         registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         // Power button pressed twice (sleep → wake) while riding-dark: the rider wants the phone back.
         registerReceiver(powerButton, IntentFilter(Intent.ACTION_SCREEN_ON))
+        if (BuildConfig.DEBUG) { // ride simulator for testing on the bench (see `simulator`)
+            val f = IntentFilter("dev.bikescreen.SIM")
+            if (Build.VERSION.SDK_INT >= 33) registerReceiver(simulator, f, Manifest.permission.DUMP, handler, Context.RECEIVER_EXPORTED)
+            else registerReceiver(simulator, f, Manifest.permission.DUMP, handler)
+        }
         watchCalls()
         watchSpeed()
         status("Looking for bike screens…")
@@ -120,7 +125,7 @@ class MainLinkService : Service() {
         if (!hasLocation()) return
         val lm = getSystemService(android.location.LocationManager::class.java)
         val listener = android.location.LocationListener { loc ->
-            if (!loc.hasSpeed()) return@LocationListener
+            if (!loc.hasSpeed() || simulating) return@LocationListener
             val kmh = kotlin.math.round(loc.speed * 3.6f).toInt().coerceIn(0, 400)
             MainState.publish(Protocol.encode("S", kmh)) // unchanged values are dropped, so no spam
         }
@@ -136,6 +141,7 @@ class MainLinkService : Service() {
         handler.removeCallbacksAndMessages(null)
         runCatching { unregisterReceiver(battery) }
         runCatching { unregisterReceiver(powerButton) }
+        runCatching { unregisterReceiver(simulator) }
         runCatching { unregisterReceiver(btState) }
         callWatcher?.let { telephony?.unregisterTelephonyCallback(it) }
         speedListener?.let { runCatching { getSystemService(android.location.LocationManager::class.java).removeUpdates(it) } }
@@ -389,6 +395,28 @@ class MainLinkService : Service() {
                     status("Bluetooth is off")
                 }
             }
+        }
+    }
+
+    /**
+     * Debug-only ride simulator, driven from the PC:  adb shell am broadcast -a dev.bikescreen.SIM
+     *   --ei kmh 45                      fake speed (real GPS is ignored until  --ez gps true)
+     *   --es nav "200 m|Turn right onto Main St"   fake next turn;   --ez navoff true  ends it
+     * Needs the DUMP permission to send, which the adb shell has and normal apps don't.
+     */
+    @Volatile private var simulating = false
+    private val simulator = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (i.hasExtra("kmh")) {
+                simulating = true
+                MainState.publish(Protocol.encode("S", i.getIntExtra("kmh", 0).coerceIn(0, 400)))
+            }
+            i.getStringExtra("nav")?.let {
+                val p = it.split('|')
+                MainState.publish(Protocol.encode("N", p.getOrElse(0) { "" }, p.getOrElse(1) { "" }))
+            }
+            if (i.getBooleanExtra("navoff", false)) MainState.publish("n")
+            if (i.getBooleanExtra("gps", false)) simulating = false
         }
     }
 
