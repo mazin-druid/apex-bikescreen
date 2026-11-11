@@ -13,6 +13,7 @@
     <!-- Keep the link alive with the screen off -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Projection video between the phones (hotspot / same Wi-Fi) -->
@@ -26,7 +27,9 @@
     <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="32" />
+    <!-- Main phone: riding speed from GPS (already on for navigation); bike phone: creating the private Wi-Fi on Android 12 -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
     <!-- Android 11+ hides other apps unless we ask: needed for the Maps / Apps buttons -->
     <queries>
@@ -55,7 +58,7 @@
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
 
         <service android:name=".MainLinkService" android:exported="false"
-            android:foregroundServiceType="connectedDevice" />
+            android:foregroundServiceType="connectedDevice|location" />
         <service android:name=".BikeLinkService" android:exported="false"
             android:foregroundServiceType="connectedDevice" />
 

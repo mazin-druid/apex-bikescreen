@@ -41,6 +41,8 @@ class BikeActivity : Activity() {
     private lateinit var dashboard: View
     private lateinit var clock: TextClock
     private lateinit var linkDot: TextView
+    private lateinit var speedView: TextView
+    private lateinit var railSpeed: TextView
     private lateinit var batteryPhone: TextView
     private lateinit var batteryBike: TextView
     private lateinit var navCard: LinearLayout
@@ -129,9 +131,9 @@ class BikeActivity : Activity() {
             when {
                 ::launcher.isInitialized && launcher.visibility == View.VISIBLE -> closeLauncher()
                 openPkg != null -> goHome()
-                else -> moveTaskToBack(true)
+                else -> Unit // already home: a riding screen never closes itself (leave via Apps → hold Exit)
             }
-        }.onFailure { moveTaskToBack(true) }
+        }
     }
 
     // ---------- premium surfaces ----------
@@ -211,6 +213,8 @@ class BikeActivity : Activity() {
             setPadding(dp(16), dp(12), dp(16), dp(4))
             addView(clock, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(14) })
             addView(linkDot, LinearLayout.LayoutParams(0, -2, 1f))
+            speedView = text(20f, Palette.TEXT, bold = true, lines = 1)
+            addView(speedView, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(12) })
             addView(batteryPhone, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
             addView(batteryBike, LinearLayout.LayoutParams(-2, -2))
         }
@@ -326,6 +330,8 @@ class BikeActivity : Activity() {
             val p = dp(8); setPadding(p, p, p, p)
             onTap { goHome() } // the live app's own key → back to dashboard
         }
+        railSpeed = text(15f, Palette.TEXT, bold = true, lines = 1).apply { gravity = Gravity.CENTER }
+        r.addView(railSpeed, LinearLayout.LayoutParams(-2, -2).apply { val m = dp(3); setMargins(m, m, m, m) })
         r.addView(roundButton("grid", d, Palette.RAISED) { openLauncher() }, lp())
         r.addView(railApp, lp())
         r.addView(roundButton("back", d) { if (screen.streaming) screen.back() else goHome() }, lp())
@@ -480,6 +486,7 @@ class BikeActivity : Activity() {
     private fun openApp(pkg: String) {
         val app = BikeState.catalog.apps[pkg] ?: AppCatalog.App(pkg, if (pkg == PhoneListener.MAPS) "Maps" else pkg)
         openPkg = pkg
+        mainOff = true // the phone blacks itself out when an app is on the bike; moon turns it back on
         BikeState.catalog.opened(pkg)
         AppStore.savePrefs()
         send(AppMessages.open(pkg))
@@ -604,6 +611,13 @@ class BikeActivity : Activity() {
         play.kind = if (s.media?.getOrNull(3) == "1") "pause" else "play"
 
         if (openPkg == null) fillPinned()
+
+        // riding speed (from the main phone's GPS); blank until we have a fix
+        val kmh = s.speed
+        speedView.text = kmh?.let { "$it km/h" } ?: ""
+        speedView.visibility = if (kmh == null) View.GONE else View.VISIBLE
+        railSpeed.text = kmh?.toString() ?: ""
+        railSpeed.visibility = if (kmh == null) View.GONE else View.VISIBLE
 
         // call banner over everything except the launcher
         val call = s.call

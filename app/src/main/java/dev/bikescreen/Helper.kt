@@ -107,6 +107,7 @@ private class Session(private val socket: Socket, private val token: String, pri
 
     private var displayId = -1
     private var downTime = 0L
+    @Volatile private var autoOff = false // keep the phone's own panel dark while riding
 
     fun run() {
         socket.tcpNoDelay = true
@@ -141,6 +142,13 @@ private class Session(private val socket: Socket, private val token: String, pri
             out.writeByte(0); out.writeInt(width); out.writeInt(height); out.flush()
 
             Thread({ controls(input) }, "bikescreen-controls").apply { isDaemon = true; start() }
+            // Android re-lights the panel on notifications, calls, etc.; quietly switch it back off
+            Thread({
+                while (!socket.isClosed) {
+                    if (autoOff) setMainDisplay(false)
+                    runCatching { Thread.sleep(3000) }
+                }
+            }, "bikescreen-keep-dark").apply { isDaemon = true; start() }
 
             val info = MediaCodec.BufferInfo()
             var bytes = ByteArray(0)
@@ -164,6 +172,8 @@ private class Session(private val socket: Socket, private val token: String, pri
         } catch (e: IOException) {
             // bike went away
         } finally {
+            autoOff = false
+            setMainDisplay(true) // bike gone: give the rider their phone screen back
             display?.release()
             runCatching { codec.stop() }
             codec.release()
@@ -179,7 +189,11 @@ private class Session(private val socket: Socket, private val token: String, pri
                     "OPEN" -> p.getOrNull(1)?.let { open(it) }
                     "TOUCH" -> if (p.size >= 4) touch(p[1].toInt(), p[2].toFloat(), p[3].toFloat())
                     "KEY" -> p.getOrNull(1)?.toIntOrNull()?.let { key(it) }
-                    "SCREEN" -> setMainDisplay(p.getOrNull(1) != "0")
+                    "SCREEN" -> {
+                        val on = p.getOrNull(1) != "0"
+                        autoOff = !on
+                        setMainDisplay(on)
+                    }
                 }
             }
         } catch (e: Exception) {
@@ -202,11 +216,45 @@ private class Session(private val socket: Socket, private val token: String, pri
         }.onFailure { Log.w(TAG, "setDisplayPowerMode failed", it) }
     }
 
-    /** Launch (or bring forward) an app on the hidden display. */
+    /**
+     * Put an app on the hidden display. An app that's already running keeps its task wherever it
+     * lives (usually the main screen) and `am start --display` alone just brings it forward THERE —
+     * so first move its existing task to our display, then start/bring it forward on our display.
+     */
     private fun open(pkg: String) {
         val component = shell.packageManager.getLaunchIntentForPackage(pkg)?.component ?: return
-        ProcessBuilder("am", "start", "--display", displayId.toString(), "-n", component.flattenToShortString())
-            .redirectErrorStream(true).start().waitFor()
+        findRootTask(pkg)?.let { (rootId, onDisplay) ->
+            if (onDisplay != displayId) run("am", "display", "move-stack", rootId.toString(), displayId.toString())
+        }
+        run("am", "start", "--display", displayId.toString(), "-n", component.flattenToShortString())
+        autoOff = true // riding: the phone's own screen goes dark as soon as an app is on the bike
+        setMainDisplay(false)
+        Log.i(TAG, "open $pkg -> display $displayId (task ${findRootTask(pkg)})")
+    }
+
+    /** (root task id, display id) of the app's task, from `am stack list`; null if it isn't running. */
+    private fun findRootTask(pkg: String): Pair<Int, Int>? {
+        val text = runCatching { run("am", "stack", "list") }.getOrDefault("")
+        var root = -1
+        var display = -1
+        for (line in text.lineSequence()) {
+            val t = line.trim()
+            if (t.startsWith("RootTask id=")) {
+                root = t.substringAfter("RootTask id=").substringBefore(' ').toIntOrNull() ?: -1
+                display = t.substringAfter("displayId=", "-1").substringBefore(' ').toIntOrNull() ?: -1
+            } else if (t.startsWith("taskId=") && t.substringAfter(": ").startsWith("$pkg/") && root >= 0) {
+                return root to display
+            }
+        }
+        return null
+    }
+
+    /** Run a shell command (we ARE the shell uid) and return its output. */
+    private fun run(vararg cmd: String): String {
+        val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText()
+        p.waitFor()
+        return out
     }
 
     private fun touch(action: Int, x: Float, y: Float) {

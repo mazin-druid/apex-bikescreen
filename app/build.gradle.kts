@@ -11,8 +11,8 @@ android {
         applicationId = "dev.bikescreen"
         minSdk = 31 // Android 12+
         targetSdk = 36
-        versionCode = 14
-        versionName = "0.14.0"
+        versionCode = 17
+        versionName = "0.17.0"
     }
 
     buildFeatures {

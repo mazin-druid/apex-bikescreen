@@ -65,7 +65,10 @@ class MainLinkService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        startForeground(1, serviceNotification("Starting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        // Only claim the location type when allowed — claiming it without permission crashes the service.
+        val type = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+            (if (hasLocation()) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
+        startForeground(1, serviceNotification("Starting…"), type)
         MainState.running = true
         bt = getSystemService(BluetoothManager::class.java)
         saved = Saved(this)
@@ -87,8 +90,30 @@ class MainLinkService : Service() {
         registerReceiver(btState, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
         registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         watchCalls()
+        watchSpeed()
         status("Looking for bike screens…")
         updateScan()
+    }
+
+    private fun hasLocation() =
+        checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    private var speedListener: android.location.LocationListener? = null
+
+    /** Riding speed from this phone's GPS (already running for navigation): S|kmh, at most once a second. */
+    @SuppressLint("MissingPermission")
+    private fun watchSpeed() {
+        if (!hasLocation()) return
+        val lm = getSystemService(android.location.LocationManager::class.java)
+        val listener = android.location.LocationListener { loc ->
+            if (!loc.hasSpeed()) return@LocationListener
+            val kmh = kotlin.math.round(loc.speed * 3.6f).toInt().coerceIn(0, 400)
+            MainState.publish(Protocol.encode("S", kmh)) // unchanged values are dropped, so no spam
+        }
+        runCatching {
+            lm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 1000L, 0f, listener, mainLooper)
+            speedListener = listener
+        }
     }
 
     override fun onDestroy() {
@@ -98,6 +123,7 @@ class MainLinkService : Service() {
         runCatching { unregisterReceiver(battery) }
         runCatching { unregisterReceiver(btState) }
         callWatcher?.let { telephony?.unregisterTelephonyCallback(it) }
+        speedListener?.let { runCatching { getSystemService(android.location.LocationManager::class.java).removeUpdates(it) } }
         MainWifi.leave(this)
         MainState.apply {
             running = false

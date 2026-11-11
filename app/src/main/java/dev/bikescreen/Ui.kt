@@ -267,6 +267,8 @@ class MainActivity : Activity() {
             add(Manifest.permission.BLUETOOTH_SCAN)
             add(Manifest.permission.READ_PHONE_STATE)
             add(Manifest.permission.ANSWER_PHONE_CALLS)
+            add(Manifest.permission.ACCESS_FINE_LOCATION)   // riding speed from GPS
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
         } else {
             add(Manifest.permission.BLUETOOTH_ADVERTISE)
             // creating the private bike Wi-Fi
