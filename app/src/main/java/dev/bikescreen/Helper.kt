@@ -68,19 +68,38 @@ object ProjectionServer {
         private set
     private var darkThread: Thread? = null
 
+    /** Dark mode must be renewed (bike heartbeat or live video); without it the screen comes back. */
+    private const val DARK_LEASE_MS = 30_000L
+    @Volatile private var darkUntil = 0L
+
     @Synchronized
     fun dark(on: Boolean) {
         keepDark = on
+        if (on) renewDark()
         panel(!on)
         if (on && darkThread?.isAlive != true) {
-            // Android re-lights the panel on notifications, calls, etc.; quietly switch it back off
+            // Android re-lights the panel on notifications, calls, etc.; quietly switch it back off —
+            // but only while someone keeps renewing the lease. Phones disconnected, app killed,
+            // anything unexpected → the lease runs out and the rider gets their screen back.
             darkThread = Thread({
                 while (keepDark) {
                     runCatching { Thread.sleep(3000) }
-                    if (keepDark) panel(false)
+                    if (!keepDark) break
+                    if (System.currentTimeMillis() > darkUntil) {
+                        keepDark = false
+                        panel(true)
+                        Log.i(TAG, "dark lease expired: screen back on")
+                        break
+                    }
+                    panel(false)
                 }
             }, "bikescreen-keep-dark").apply { isDaemon = true; start() }
         }
+    }
+
+    /** Called by the bike's heartbeat and by live video sessions. */
+    fun renewDark() {
+        darkUntil = System.currentTimeMillis() + DARK_LEASE_MS
     }
 
     /**
@@ -196,6 +215,7 @@ private class Session(private val socket: Socket, private val token: String, pri
                 var hadApp = false
                 while (!socket.isClosed) {
                     runCatching { Thread.sleep(1200) }
+                    if (ProjectionServer.keepDark) ProjectionServer.renewDark() // live video keeps it dark
                     val has = hasTasks()
                     if (has) hadApp = true
                     else if (hadApp) {

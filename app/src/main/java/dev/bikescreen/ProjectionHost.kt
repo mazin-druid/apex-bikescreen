@@ -107,11 +107,26 @@ object ProjectionHost {
         say(why)
     }
 
-    /** (Re)send connection details; called when the bike links and when the helper starts. */
+    /** The bike asked for the phone to be dark; renewed every 10 s only while the bike is connected. */
+    private var wantDark = false
+    private val darkHeartbeat = object : Runnable {
+        override fun run() {
+            if (!wantDark) return
+            if (MainState.connectedId == null) { screen(true); return } // bike gone → screen back
+            runCatching { helper?.screen(false) } // renews the helper's 30 s lease
+            main.postDelayed(this, 10_000)
+        }
+    }
+
     /** Phone screen on/off while riding (Shizuku helper only; mirror needs the screen on). */
     fun screen(on: Boolean) {
+        wantDark = !on
+        main.removeCallbacks(darkHeartbeat)
         runCatching { helper?.screen(on) }
+        if (!on) main.postDelayed(darkHeartbeat, 10_000)
     }
+
+    /** (Re)send connection details; called when the bike links and when the helper starts. */
 
     fun advertise() {
         val port = when {

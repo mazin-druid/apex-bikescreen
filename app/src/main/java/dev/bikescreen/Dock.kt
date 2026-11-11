@@ -49,7 +49,15 @@ class BikeActivity : Activity() {
     private lateinit var navArrow: Icon
     private lateinit var navDist: TextView
     private lateinit var navInstruction: TextView
-    private lateinit var mapBtn: TextView
+
+    // live map on the home screen (Map / Turns toggle)
+    private var mapMode = false
+    private lateinit var mapHolder: FrameLayout
+    private lateinit var stageCell: FrameLayout
+    private lateinit var turnChip: LinearLayout
+    private lateinit var chipArrow: Icon
+    private lateinit var chipText: TextView
+    private lateinit var mapToggle: TextView
     private lateinit var song: TextView
     private lateinit var artist: TextView
     private lateinit var play: Icon
@@ -97,7 +105,9 @@ class BikeActivity : Activity() {
         window.statusBarColor = Palette.BG
         window.navigationBarColor = Palette.BG
         AppStore.init(this)
+        mapMode = getSharedPreferences("bikescreen", MODE_PRIVATE).getBoolean("mapMode", false)
         build()
+        if (mapMode) showMapOnHome()
         startForegroundService(Intent(this, BikeLinkService::class.java))
     }
 
@@ -106,7 +116,7 @@ class BikeActivity : Activity() {
         val wasOpen = openPkg
         val launcherOpen = ::launcher.isInitialized && launcher.visibility == View.VISIBLE
         build()
-        wasOpen?.let { openApp(it) }
+        wasOpen?.let { openApp(it) } ?: run { if (mapMode) showMapOnHome() }
         if (launcherOpen) openLauncher()
         render()
     }
@@ -169,7 +179,7 @@ class BikeActivity : Activity() {
         callBanner = buildCallBanner()
 
         // The app sits BESIDE the control rail (its own slim gutter), so controls never hide content.
-        val stageCell = FrameLayout(this).apply {
+        stageCell = FrameLayout(this).apply {
             setBackgroundColor(Palette.BG)
             addView(screen.view, FrameLayout.LayoutParams(-1, -1))
             addView(appStage, FrameLayout.LayoutParams(-1, -1))
@@ -239,11 +249,6 @@ class BikeActivity : Activity() {
                 gravity = Gravity.CENTER_VERTICAL
                 addView(navDist)
                 addView(navInstruction.apply { setPadding(0, dp(2), 0, 0) })
-                // shown only while navigating: jump straight to the full map
-                mapBtn = pill("Show map", Palette.INK, 16f, Palette.SIGN) { openApp(PhoneListener.MAPS) }.apply {
-                    setPadding(dp(18), dp(9), dp(18), dp(9)); visibility = View.GONE
-                }
-                addView(mapBtn, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(12) })
             }, LinearLayout.LayoutParams(0, -1, 1f).apply { leftMargin = dp(10) })
             onTap { if (BikeState.connected) openApp(PhoneListener.MAPS) }
         }
@@ -276,7 +281,7 @@ class BikeActivity : Activity() {
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(4), dp(12), dp(12))
-            addView(navCard, LinearLayout.LayoutParams(-1, 0, 1f).apply { bottomMargin = dp(10) })
+            addView(buildTopCell(), LinearLayout.LayoutParams(-1, 0, 1f).apply { bottomMargin = dp(10) })
             addView(nowPlaying, LinearLayout.LayoutParams(-1, dp(76)).apply { bottomMargin = dp(10) })
             addView(pinnedStrip, LinearLayout.LayoutParams(-1, dp(92)))
         }
@@ -498,9 +503,11 @@ class BikeActivity : Activity() {
         val app = BikeState.catalog.apps[pkg] ?: AppCatalog.App(pkg, if (pkg == PhoneListener.MAPS) "Maps" else pkg)
         openPkg = pkg
         mainOff = true // the phone blacks itself out when an app is on the bike; moon turns it back on
+        send("DARK") // tells the main phone to keep renewing dark mode while we're connected
         BikeState.catalog.opened(pkg)
         AppStore.savePrefs()
         send(AppMessages.open(pkg))
+        placeScreen(stageCell)
         if (BikeState.projection != null) screen.open(pkg)
         appStageIcon.removeAllViews()
         appStageIcon.addView(appIcon(app), FrameLayout.LayoutParams(-1, -1))
@@ -518,8 +525,62 @@ class BikeActivity : Activity() {
 
     private fun goHome() {
         openPkg = null
-        screen.leave()
+        if (mapMode) showMapOnHome() else screen.leave()
         render()
+    }
+
+    /** Top of the home screen: the road-sign card, or the live map. Toggle sits in the corner. */
+    private fun buildTopCell(): FrameLayout {
+        mapHolder = FrameLayout(this).apply {
+            background = rounded(Palette.CARD, 22)
+            clipToOutline = true
+            visibility = View.GONE
+        }
+        chipArrow = Icon(this, "turn_straight").apply { tint = Palette.INK }
+        chipText = text(17f, Palette.INK, bold = true, lines = 1)
+        turnChip = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = keyBg(Palette.SIGN, 16)
+            setPadding(dp(8), dp(6), dp(14), dp(6))
+            elevation = dp(4).toFloat()
+            visibility = View.GONE
+            addView(chipArrow, LinearLayout.LayoutParams(dp(30), dp(30)))
+            addView(chipText, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
+        }
+        mapToggle = pill("Map", Palette.INK, 14f, Palette.SIGN) { setMapMode(!mapMode) }.apply {
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            elevation = dp(4).toFloat()
+        }
+        return FrameLayout(this).apply {
+            addView(navCard, FrameLayout.LayoutParams(-1, -1))
+            addView(mapHolder, FrameLayout.LayoutParams(-1, -1))
+            addView(turnChip, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+                val m = dp(10); setMargins(m, m, m, m)
+            })
+            addView(mapToggle, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+                val m = dp(10); setMargins(m, m, m, m)
+            })
+        }
+    }
+
+    /** The live picture moves between the home-screen map and the full app stage. */
+    private fun placeScreen(target: FrameLayout) {
+        val v = screen.view
+        if (v.parent === target) return
+        (v.parent as? android.view.ViewGroup)?.removeView(v)
+        target.addView(v, 0, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    private fun setMapMode(on: Boolean) {
+        mapMode = on
+        getSharedPreferences("bikescreen", MODE_PRIVATE).edit().putBoolean("mapMode", on).apply()
+        if (openPkg == null) { if (on) showMapOnHome() else screen.leave() }
+        render()
+    }
+
+    private fun showMapOnHome() {
+        placeScreen(mapHolder)
+        screen.open(PhoneListener.MAPS)
     }
 
     /** Dashboard quick-launch: your pinned apps, then an "All apps" tile. */
@@ -577,7 +638,13 @@ class BikeActivity : Activity() {
         // which layer shows
         dashboard.visibility = if (openPkg == null) View.VISIBLE else View.GONE
         appArea.visibility = if (openPkg != null) View.VISIBLE else View.GONE
-        screen.view.visibility = if (projecting) View.VISIBLE else View.GONE
+        // home screen can show the live map (Map / Turns toggle) instead of the road-sign card
+        val mapOnHome = openPkg == null && mapMode && s.connected && s.projection != null
+        screen.view.visibility = if (projecting || mapOnHome) View.VISIBLE else View.GONE
+        mapHolder.visibility = if (mapOnHome) View.VISIBLE else View.GONE
+        navCard.visibility = if (mapOnHome) View.INVISIBLE else View.VISIBLE
+        mapToggle.visibility = if (s.connected && s.projection != null) View.VISIBLE else View.GONE
+        mapToggle.text = if (mapMode) "Turns" else "Map"
         appStage.visibility = if (openPkg != null && !live) View.VISIBLE else View.GONE
         appStageNote.text = if (s.projection == null)
             "Your phone isn't sharing its apps yet.\nOn the main phone, tap the BikeScreen notification and choose Start."
@@ -623,7 +690,14 @@ class BikeActivity : Activity() {
             }
         }
 
-        mapBtn.visibility = if (s.connected && s.nav != null) View.VISIBLE else View.GONE
+        // small turn chip over the live map while navigating
+        val step = s.nav?.let { Maneuver.parse(it.getOrElse(1) { "" }, it.getOrElse(2) { "" }) }
+        turnChip.visibility = if (mapOnHome && step != null) View.VISIBLE else View.GONE
+        if (step != null) {
+            chipArrow.visibility = if (step.kind == Maneuver.Kind.NONE) View.GONE else View.VISIBLE
+            chipArrow.kind = "turn_" + step.kind.name.lowercase()
+            chipText.text = step.distance.ifEmpty { step.instruction }
+        }
 
         song.text = s.media?.getOrNull(1)?.ifEmpty { null } ?: "Nothing playing"
         artist.text = s.media?.getOrNull(2)?.ifEmpty { null } ?: " "
