@@ -252,6 +252,32 @@ class TouchService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {}
 
+    private var wokeOnThisHold = false
+
+    /**
+     * Riding-dark exit: hold a volume button for 3 s. We see the button before Android routes it
+     * to whichever display has focus (often the hidden one), so this works with the panel off.
+     * Short presses pass through untouched and change the volume as usual.
+     */
+    override fun onKeyEvent(event: android.view.KeyEvent): Boolean {
+        val k = event.keyCode
+        if (k != android.view.KeyEvent.KEYCODE_VOLUME_DOWN && k != android.view.KeyEvent.KEYCODE_VOLUME_UP) return false
+        if (event.action == android.view.KeyEvent.ACTION_UP) {
+            val swallow = wokeOnThisHold
+            wokeOnThisHold = false
+            return swallow
+        }
+        if (!ProjectionHost.isDark) return false
+        if (event.eventTime - event.downTime >= 3_000) {
+            if (!wokeOnThisHold) {
+                wokeOnThisHold = true
+                ProjectionHost.screen(true) // phone back, riding-dark off, bike told
+            }
+            return true
+        }
+        return event.repeatCount > 0 // swallow held repeats so the volume doesn't run to zero
+    }
+
     fun back() = performGlobalAction(GLOBAL_ACTION_BACK)
 
     fun open(pkg: String) {

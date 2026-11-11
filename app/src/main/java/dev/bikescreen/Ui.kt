@@ -451,12 +451,12 @@ class MainActivity : Activity() {
                 val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
                 startActivity(i)
             },
-            // Touch control (Accessibility) is only used by Mirror mode; hidden in Shizuku mode.
+            // Touch control (Accessibility): taps in Mirror mode, and the volume-hold wake in every mode.
             Step(
                 "Touch control",
-                "Lets you tap and swipe your phone's apps from the bike. Greyed out? App info → ⋮ → Allow restricted settings",
+                "Taps from the bike (Mirror mode) and the 3-second volume hold that wakes this phone while riding. Greyed out? App info → ⋮ → Allow restricted settings",
                 { TouchService.instance != null },
-                show = { !ProjectionHost.useShizuku(this) }
+                show = { true }
             ) {
                 Toast.makeText(this, "Open Installed apps → BikeScreen touch control → On", Toast.LENGTH_LONG).show()
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
