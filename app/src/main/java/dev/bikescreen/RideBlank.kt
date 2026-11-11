@@ -42,6 +42,7 @@ class RideBlankActivity : Activity() {
             addView(hint, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
             setOnLongClickListener {
                 performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                ProjectionHost.screen(true) // also undo a bike-side black-out
                 finish() // give the phone back
                 true
             }

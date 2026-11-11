@@ -108,6 +108,11 @@ object ProjectionHost {
     }
 
     /** (Re)send connection details; called when the bike links and when the helper starts. */
+    /** Phone screen on/off while riding (Shizuku helper only; mirror needs the screen on). */
+    fun screen(on: Boolean) {
+        runCatching { helper?.screen(on) }
+    }
+
     fun advertise() {
         val port = when {
             helper != null -> ProjectionServer.PORT

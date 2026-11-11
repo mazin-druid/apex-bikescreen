@@ -204,6 +204,7 @@ class MainLinkService : Service() {
 
     /** Close the connection. Paired screens are picked up again automatically unless paused. */
     private fun drop(why: String) {
+        ProjectionHost.screen(true) // bike gone: give the rider their phone screen back
         val g = gatt ?: return
         g.disconnect()
         g.close()
@@ -432,6 +433,8 @@ object Commands {
                 if (cmd == "ANS") telecom.acceptRingingCall() else telecom.endCall()
             }
             "APPS" -> AppSource.send(ctx)
+            "DARK" -> ProjectionHost.screen(false)   // bike: black out the phone while riding
+            "LIGHT" -> ProjectionHost.screen(true)
             // The bike opens apps over the video link; this only fires when that link isn't up yet.
             else -> AppMessages.parseOpen(cmd)?.let {
                 if (!ProjectionHost.running) {

@@ -46,6 +46,9 @@ class HelperService() : IHelper.Stub() {
         ProjectionServer.ensure(token, context)
         return "ok"
     }
+
+    /** Phone screen on/off while riding (driven over Bluetooth, so it works from the bike's home screen too). */
+    override fun screen(on: Boolean) = ProjectionServer.dark(!on)
 }
 
 /**
@@ -54,10 +57,55 @@ class HelperService() : IHelper.Stub() {
  *                   "OPEN <package>", "TOUCH <action> <x> <y>", "KEY <keycode>"
  *   helper -> bike: byte 0, int width, int height          (display ready)
  *                   byte 1, int flags, long ptsUs, int size, bytes   (one H.264 buffer)
+ *                   byte 2                                  (no app left: bike returns home)
  */
 object ProjectionServer {
     const val PORT = 27183
     private var thread: Thread? = null
+
+    /** Riding mode: keep the phone's own panel dark, across sessions, until told otherwise. */
+    @Volatile var keepDark = false
+        private set
+    private var darkThread: Thread? = null
+
+    @Synchronized
+    fun dark(on: Boolean) {
+        keepDark = on
+        panel(!on)
+        if (on && darkThread?.isAlive != true) {
+            // Android re-lights the panel on notifications, calls, etc.; quietly switch it back off
+            darkThread = Thread({
+                while (keepDark) {
+                    runCatching { Thread.sleep(3000) }
+                    if (keepDark) panel(false)
+                }
+            }, "bikescreen-keep-dark").apply { isDaemon = true; start() }
+        }
+    }
+
+    /**
+     * Phone's real screen (display 0) on/off without sleeping the device, so the hidden display and
+     * the bike's taps keep working. Android 14+: `cmd display power-off/power-reset`.
+     */
+    private fun panel(on: Boolean) {
+        val out = runCatching { sh("cmd", "display", if (on) "power-reset" else "power-off", "0") }.getOrDefault("error")
+        if (!out.contains("Unknown", ignoreCase = true) && !out.contains("error", ignoreCase = true)) return
+        // Older Android: the SurfaceFlinger route (getInternalDisplayToken was removed in newer releases).
+        runCatching {
+            val sc = Class.forName("android.view.SurfaceControl")
+            val token = sc.getMethod("getInternalDisplayToken").invoke(null) as? android.os.IBinder ?: return
+            sc.getMethod("setDisplayPowerMode", android.os.IBinder::class.java, Int::class.javaPrimitiveType)
+                .invoke(null, token, if (on) 2 else 0)
+        }.onFailure { Log.w(TAG, "screen ${if (on) "on" else "off"} failed: $out", it) }
+    }
+
+    /** Run a shell command (this process IS the shell uid) and return its output. */
+    fun sh(vararg cmd: String): String {
+        val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()
+        val out = p.inputStream.bufferedReader().readText()
+        p.waitFor()
+        return out
+    }
 
     @Synchronized
     fun ensure(token: String, ctx: Context?) {
@@ -107,7 +155,6 @@ private class Session(private val socket: Socket, private val token: String, pri
 
     private var displayId = -1
     private var downTime = 0L
-    @Volatile private var autoOff = false // keep the phone's own panel dark while riding
 
     fun run() {
         socket.tcpNoDelay = true
@@ -142,13 +189,20 @@ private class Session(private val socket: Socket, private val token: String, pri
             out.writeByte(0); out.writeInt(width); out.writeInt(height); out.flush()
 
             Thread({ controls(input) }, "bikescreen-controls").apply { isDaemon = true; start() }
-            // Android re-lights the panel on notifications, calls, etc.; quietly switch it back off
+            // When the last app on our display is gone (Back past its first screen, closed, crashed),
+            // tell the bike so it returns to its home screen instead of showing an empty black picture.
             Thread({
+                var hadApp = false
                 while (!socket.isClosed) {
-                    if (autoOff) setMainDisplay(false)
-                    runCatching { Thread.sleep(3000) }
+                    runCatching { Thread.sleep(1200) }
+                    val has = hasTasks()
+                    if (has) hadApp = true
+                    else if (hadApp) {
+                        hadApp = false
+                        runCatching { synchronized(out) { out.writeByte(2); out.flush() } }
+                    }
                 }
-            }, "bikescreen-keep-dark").apply { isDaemon = true; start() }
+            }, "bikescreen-watch").apply { isDaemon = true; start() }
 
             val info = MediaCodec.BufferInfo()
             var bytes = ByteArray(0)
@@ -160,20 +214,22 @@ private class Session(private val socket: Socket, private val token: String, pri
                     if (bytes.size < info.size) bytes = ByteArray(info.size)
                     buf.position(info.offset)
                     buf.get(bytes, 0, info.size)
-                    out.writeByte(1)
-                    out.writeInt(info.flags)
-                    out.writeLong(info.presentationTimeUs)
-                    out.writeInt(info.size)
-                    out.write(bytes, 0, info.size)
-                    out.flush()
+                    synchronized(out) { // the watcher thread writes to the same stream
+                        out.writeByte(1)
+                        out.writeInt(info.flags)
+                        out.writeLong(info.presentationTimeUs)
+                        out.writeInt(info.size)
+                        out.write(bytes, 0, info.size)
+                        out.flush()
+                    }
                 }
                 codec.releaseOutputBuffer(index, false)
             }
         } catch (e: IOException) {
             // bike went away
         } finally {
-            autoOff = false
-            setMainDisplay(true) // bike gone: give the rider their phone screen back
+            // The phone stays dark when the video ends (e.g. bike went to its home screen);
+            // the main app lights it again when the bike disconnects or the rider asks.
             display?.release()
             runCatching { codec.stop() }
             codec.release()
@@ -189,31 +245,12 @@ private class Session(private val socket: Socket, private val token: String, pri
                     "OPEN" -> p.getOrNull(1)?.let { open(it) }
                     "TOUCH" -> if (p.size >= 4) touch(p[1].toInt(), p[2].toFloat(), p[3].toFloat())
                     "KEY" -> p.getOrNull(1)?.toIntOrNull()?.let { key(it) }
-                    "SCREEN" -> {
-                        val on = p.getOrNull(1) != "0"
-                        autoOff = !on
-                        setMainDisplay(on)
-                    }
+                    "SCREEN" -> ProjectionServer.dark(p.getOrNull(1) == "0")
                 }
             }
         } catch (e: Exception) {
             runCatching { socket.close() } // stops the video loop too
         }
-    }
-
-    /**
-     * Turn the phone's real screen off/on without sleeping the device, so the hidden display and
-     * your taps keep working (the scrcpy trick): power the panel off at SurfaceFlinger level while
-     * PowerManager still thinks the display is on. Hidden API, available to the shell uid.
-     */
-    private fun setMainDisplay(on: Boolean) {
-        runCatching {
-            val sc = Class.forName("android.view.SurfaceControl")
-            val token = sc.getMethod("getInternalDisplayToken").invoke(null) as? android.os.IBinder ?: return
-            val mode = if (on) 2 else 0 // POWER_MODE_NORMAL / POWER_MODE_OFF
-            sc.getMethod("setDisplayPowerMode", android.os.IBinder::class.java, Int::class.javaPrimitiveType)
-                .invoke(null, token, mode)
-        }.onFailure { Log.w(TAG, "setDisplayPowerMode failed", it) }
     }
 
     /**
@@ -227,8 +264,7 @@ private class Session(private val socket: Socket, private val token: String, pri
             if (onDisplay != displayId) run("am", "display", "move-stack", rootId.toString(), displayId.toString())
         }
         run("am", "start", "--display", displayId.toString(), "-n", component.flattenToShortString())
-        autoOff = true // riding: the phone's own screen goes dark as soon as an app is on the bike
-        setMainDisplay(false)
+        ProjectionServer.dark(true) // riding: the phone's own screen goes dark once an app is on the bike
         Log.i(TAG, "open $pkg -> display $displayId (task ${findRootTask(pkg)})")
     }
 
@@ -249,12 +285,21 @@ private class Session(private val socket: Socket, private val token: String, pri
         return null
     }
 
-    /** Run a shell command (we ARE the shell uid) and return its output. */
-    private fun run(vararg cmd: String): String {
-        val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()
-        val out = p.inputStream.bufferedReader().readText()
-        p.waitFor()
-        return out
+    private fun run(vararg cmd: String) = ProjectionServer.sh(*cmd)
+
+    /** Is any real app task still on our hidden display? (from `am stack list`) */
+    private fun hasTasks(): Boolean {
+        val text = runCatching { run("am", "stack", "list") }.getOrDefault("")
+        var onOurs = false
+        for (line in text.lineSequence()) {
+            val t = line.trim()
+            if (t.startsWith("RootTask id=")) {
+                onOurs = t.substringAfter("displayId=", "-1").substringBefore(' ').toIntOrNull() == displayId
+            } else if (onOurs && t.startsWith("taskId=") && !t.contains(": unknown")) {
+                return true
+            }
+        }
+        return false
     }
 
     private fun touch(action: Int, x: Float, y: Float) {

@@ -7,4 +7,7 @@ interface IHelper {
 
     // Start (or keep) the projection server; only clients presenting `token` are accepted.
     String start(String token) = 1;
+
+    // Phone screen on/off while riding; stays as set across video sessions.
+    void screen(boolean on) = 2;
 }

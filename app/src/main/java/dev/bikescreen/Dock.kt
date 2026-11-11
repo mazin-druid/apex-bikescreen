@@ -160,6 +160,7 @@ class BikeActivity : Activity() {
         landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
         screen = ProjectionScreen(this) { render() }
+        screen.onAppClosed = { goHome() } // app closed on the phone → back to the bike's home screen
         dashboard = buildDashboard()
         appStage = buildAppStage()
         rail = buildRail()
@@ -217,6 +218,8 @@ class BikeActivity : Activity() {
             addView(speedView, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(12) })
             addView(batteryPhone, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
             addView(batteryBike, LinearLayout.LayoutParams(-2, -2))
+            // phone screen on/off, right from the home screen
+            addView(roundButton("moon", 36) { togglePhoneScreen() }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginStart = dp(10) })
         }
 
         navArrow = Icon(this, "turn_straight").apply { tint = Palette.INK }
@@ -337,11 +340,7 @@ class BikeActivity : Activity() {
         r.addView(roundButton("back", d) { if (screen.streaming) screen.back() else goHome() }, lp())
         r.addView(roundButton("minus", d) { send("VDN") }, lp())
         r.addView(roundButton("plus", d) { send("VUP") }, lp())
-        r.addView(roundButton("moon", d) {
-            mainOff = !mainOff
-            screen.mainScreenOff(mainOff)
-            Toast.makeText(this, if (mainOff) "Phone screen off" else "Phone screen on", Toast.LENGTH_SHORT).show()
-        }, lp())
+        r.addView(roundButton("moon", d) { togglePhoneScreen() }, lp())
         return r
     }
 
@@ -498,9 +497,15 @@ class BikeActivity : Activity() {
         render()
     }
 
+    /** Black out / light up the main phone (over Bluetooth, so it works from anywhere on the bike). */
+    private fun togglePhoneScreen() {
+        mainOff = !mainOff
+        send(if (mainOff) "DARK" else "LIGHT")
+        Toast.makeText(this, if (mainOff) "Phone screen off" else "Phone screen on", Toast.LENGTH_SHORT).show()
+    }
+
     private fun goHome() {
         openPkg = null
-        if (mainOff) { mainOff = false } // leave() restores the phone screen
         screen.leave()
         render()
     }

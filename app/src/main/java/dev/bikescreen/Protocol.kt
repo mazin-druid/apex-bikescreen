@@ -35,7 +35,7 @@ object Protocol {
     const val ID_BYTES = 6
     const val NAME_BYTES = 15
 
-    val COMMANDS = setOf("PLAY", "NEXT", "PREV", "VUP", "VDN", "ANS", "END", "APPS")
+    val COMMANDS = setOf("PLAY", "NEXT", "PREV", "VUP", "VDN", "ANS", "END", "APPS", "DARK", "LIGHT")
 
     fun encode(vararg parts: Any): String =
         parts.joinToString("|") { it.toString().replace('|', '/').take(80) }

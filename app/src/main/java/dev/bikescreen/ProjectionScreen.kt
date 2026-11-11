@@ -27,6 +27,8 @@ data class ProjectionInfo(val hosts: List<String>, val port: Int, val secret: St
  * and mirror mode (the phone's own screen, kept in its shape and centred).
  */
 class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
+    /** Called when the app on the phone closed (e.g. Back past its first screen). */
+    var onAppClosed: (() -> Unit)? = null
     private val surfaceView = SurfaceView(context)
 
     /** Container the dock places on the stage. */
@@ -99,7 +101,6 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
     fun leave() {
         wantPkg = null
         view.removeCallbacks(retry)
-        session?.send("SCREEN 1") // make sure the phone screen comes back
         stop()
     }
 
@@ -214,6 +215,7 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
                                 if (ready >= 0) c.releaseOutputBuffer(ready, true) else break
                             }
                         }
+                        2 -> surfaceView.post { if (session === this) onAppClosed?.invoke() } // nothing left on the phone side
                         else -> break
                     }
                 }
