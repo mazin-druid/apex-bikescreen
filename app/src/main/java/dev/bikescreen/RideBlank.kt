@@ -60,7 +60,7 @@ class RideBlankActivity : Activity() {
 
         ring = HoldRing(this).apply { alpha = 0f }
         hint = TextView(this).apply {
-            text = "Riding — your apps are on the bike.\nHold anywhere for 5 seconds to use this phone."
+            text = "Riding — your apps are on the bike.\nTo use this phone: hold a volume button for 3 seconds, or press power twice."
             setTextColor(0xFF5A5A5A.toInt())
             textSize = 15f
             gravity = Gravity.CENTER
@@ -91,6 +91,19 @@ class RideBlankActivity : Activity() {
                 ring.animate().alpha(0f).setDuration(200).start()
             }
         }
+    }
+
+    /**
+     * With the panel powered off the touch layer is off too, so touches can't reach us — but the
+     * buttons still work. Hold a volume button for 3 s to take the phone back. A short press still
+     * changes the volume as normal; held repeats are swallowed so the volume doesn't run away.
+     */
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_DOWN || keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP) {
+            if (event.eventTime - event.downTime >= 3_000) { wake(); return true }
+            if (event.repeatCount > 0) return true
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     private fun wake() {
