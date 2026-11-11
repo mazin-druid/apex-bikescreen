@@ -129,6 +129,7 @@ object BikeState {
     var media: List<String>? = null
     var call: List<String>? = null
     var mainBattery: List<String>? = null
+    var projection: ProjectionInfo? = null
     val catalog = AppCatalog()
     val icons = HashMap<String, Bitmap>()
     var send: ((String) -> Unit)? = null
@@ -143,6 +144,8 @@ object BikeState {
             "C" -> call = p
             "c" -> call = null
             "B" -> mainBattery = p
+            "W" -> projection = p.takeIf { it.size >= 4 }?.let { ProjectionInfo(it[1].split(',').filter { h -> h.isNotBlank() }, it[2].toIntOrNull() ?: return@let null, it[3]) }
+            "w" -> projection = null
         }
         changed()
     }
