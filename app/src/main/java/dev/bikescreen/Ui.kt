@@ -78,9 +78,47 @@ internal fun Context.text(
 /** Quiet grey label. */
 internal fun Context.caption(s: String) = text(14f, Palette.DIM).apply { text = s }
 
+/** BikeScreen's motion: one soft spring for things settling, one ease-out for things arriving. */
+internal object Motion {
+    /** Damped spring: settles with a ~4 % overshoot, so presses feel physical without wobbling. */
+    val spring = android.animation.TimeInterpolator { t ->
+        (1 - Math.exp(-7.0 * t) * Math.cos(7.0 * t)).toFloat()
+    }
+    /** Fast start, long gentle landing — for panels and screens coming in. */
+    val arrive = android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f)
+    /** Quick exit. */
+    val leave = android.view.animation.PathInterpolator(0.4f, 0f, 1f, 1f)
+}
+
+/**
+ * Tap with feel: the control sinks a little under your finger and springs back on release.
+ * Returning false from the touch listener keeps normal clicks and ripples working.
+ */
+@android.annotation.SuppressLint("ClickableViewAccessibility")
 internal fun View.onTap(action: () -> Unit) {
     isClickable = true
     setOnClickListener { performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); action() }
+    setOnTouchListener { v, e ->
+        when (e.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN ->
+                v.animate().scaleX(0.94f).scaleY(0.94f).setDuration(90).setInterpolator(Motion.arrive).start()
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
+                v.animate().scaleX(1f).scaleY(1f).setDuration(380).setInterpolator(Motion.spring).start()
+        }
+        false
+    }
+}
+
+/** Pick the display's fastest refresh rate (120 Hz on the OnePlus) at the current resolution. */
+internal fun Activity.preferFastestRefresh() {
+    runCatching {
+        val d = display ?: return
+        val now = d.mode
+        val best = d.supportedModes
+            .filter { it.physicalWidth == now.physicalWidth && it.physicalHeight == now.physicalHeight }
+            .maxByOrNull { it.refreshRate } ?: return
+        window.attributes = window.attributes.apply { preferredDisplayModeId = best.modeId }
+    }
 }
 
 /** A rounded button with a text label. */
@@ -251,6 +289,7 @@ class MainActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private var refreshUi: (() -> Unit)? = null
     private var onPicker = false
+    private var lastMainSig = ""
     private val refresher = object : Runnable {
         override fun run() { refreshUi?.invoke(); handler.postDelayed(this, 1000) }
     }
@@ -286,6 +325,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Palette.BG
+        preferFastestRefresh()
         window.navigationBarColor = Palette.BG
         when (val role = prefs.getString("role", null)) {
             null -> showPicker()
@@ -353,6 +393,7 @@ class MainActivity : Activity() {
 
     private fun showMain() {
         onPicker = false
+        lastMainSig = "" // fresh boxes: draw once
         val nm = getSystemService(NotificationManager::class.java)
         val pm = getSystemService(PowerManager::class.java)
         val listener = ComponentName(this, PhoneListener::class.java)
@@ -515,6 +556,16 @@ class MainActivity : Activity() {
             fun inRange(id: String) = MainState.nearby[id]?.let { now - it.seenAt < 8000 } == true
 
             // --- your bike screen(s) ---
+            // Redraw the lists only when what they show actually changed (they used to rebuild every
+            // second, which made the screen stutter and flicker).
+            val sig = buildString {
+                append(MainState.running).append(MainState.connectedId).append(MainState.connectingId).append(paused)
+                pairs.forEach { (id, e) -> append(id).append(e.name).append(inRange(id)) }
+                MainState.nearby.values.filter { it.id !in pairs && now - it.seenAt < 8000 }.sortedBy { it.id }
+                    .forEach { append(it.id).append(it.name).append(if (it.rssi > -60) 2 else if (it.rssi > -80) 1 else 0) }
+            }
+            if (sig != lastMainSig) {
+            lastMainSig = sig
             savedBox.removeAllViews()
             if (pairs.isEmpty()) {
                 savedBox.addView(card().apply {
@@ -599,6 +650,7 @@ class MainActivity : Activity() {
                     }, LinearLayout.LayoutParams(-2, dp(52)))
                 }, wrap())
             }
+            } // end: lists only redraw when something changed
 
             linkToggle.text = if (MainState.running) "Turn off link" else "Turn on link"
             steps.forEach { it.refresh() }

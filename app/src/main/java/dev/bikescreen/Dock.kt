@@ -86,6 +86,7 @@ class BikeActivity : Activity() {
     private var landscape = false
     private var openPkg: String? = null
     private var mainOff = false
+    private var lastPinnedKey = ""
     private var bikeBattery = "--"
     private val render = { render() }
 
@@ -103,6 +104,7 @@ class BikeActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = Palette.BG
+        preferFastestRefresh()
         window.navigationBarColor = Palette.BG
         AppStore.init(this)
         mapMode = getSharedPreferences("bikescreen", MODE_PRIVATE).getBoolean("mapMode", false)
@@ -212,6 +214,7 @@ class BikeActivity : Activity() {
     // ----- dashboard -----
 
     private fun buildDashboard(): View {
+        lastPinnedKey = "" // a fresh pinned row needs filling once
         clock = TextClock(this).apply {
             format12Hour = "h:mm"; format24Hour = "H:mm"
             textSize = 16f; setTextColor(Palette.TEXT)
@@ -451,15 +454,33 @@ class BikeActivity : Activity() {
         }
     }
 
+    /** The app deck glides up and settles on a soft spring; closing is quick and drops away. */
     private fun openLauncher() {
         fillLauncher()
+        val panel = launcher.getChildAt(0)
+        launcher.animate().cancel(); panel.animate().cancel()
         launcher.visibility = View.VISIBLE
         launcher.alpha = 0f
-        launcher.animate().alpha(1f).setDuration(140).start()
+        panel.translationY = dp(48).toFloat()
+        panel.scaleX = 0.98f; panel.scaleY = 0.98f
+        launcher.animate().alpha(1f).setDuration(200).setInterpolator(Motion.arrive).start()
+        panel.animate().translationY(0f).scaleX(1f).scaleY(1f).setDuration(460)
+            .setInterpolator(Motion.spring).withLayer().start()
     }
 
     private fun closeLauncher() {
-        launcher.animate().alpha(0f).setDuration(120).withEndAction { launcher.visibility = View.GONE }.start()
+        val panel = launcher.getChildAt(0)
+        panel.animate().translationY(dp(28).toFloat()).setDuration(170).setInterpolator(Motion.leave).withLayer().start()
+        launcher.animate().alpha(0f).setDuration(170).setInterpolator(Motion.leave)
+            .withEndAction { launcher.visibility = View.GONE; panel.translationY = 0f }.start()
+    }
+
+    /** Screens arrive instead of snapping: a short fade with a slight lift and spring. */
+    private fun arrive(v: View) {
+        v.animate().cancel()
+        v.alpha = 0f
+        v.translationY = dp(14).toFloat()
+        v.animate().alpha(1f).translationY(0f).setDuration(360).setInterpolator(Motion.spring).withLayer().start()
     }
 
     // ----- call banner -----
@@ -514,6 +535,7 @@ class BikeActivity : Activity() {
         appStageName.text = app.label
         BikeState.icons[pkg]?.let { railApp.setImageBitmap(it) } ?: railApp.setImageDrawable(null)
         render()
+        arrive(appArea)
     }
 
     /** Black out / light up the main phone (over Bluetooth, so it works from anywhere on the bike). */
@@ -527,6 +549,7 @@ class BikeActivity : Activity() {
         openPkg = null
         if (mapMode) showMapOnHome() else screen.leave()
         render()
+        arrive(dashboard)
     }
 
     /** Top of the home screen: the road-sign card, or the live map. Toggle sits in the corner. */
@@ -585,6 +608,10 @@ class BikeActivity : Activity() {
 
     /** Dashboard quick-launch: your pinned apps, then an "All apps" tile. */
     private fun fillPinned() {
+        // only rebuild when the pins (or their icons) changed — not on every battery or song update
+        val key = BikeState.catalog.pins.joinToString() + "|" + BikeState.catalog.pins.count { it in BikeState.icons } + "|" + landscape
+        if (key == lastPinnedKey) return
+        lastPinnedKey = key
         pinnedStrip.removeAllViews()
         fun cell(content: View, label: String, tap: () -> Unit, hold: (() -> Unit)? = null): View =
             LinearLayout(this).apply {
