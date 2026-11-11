@@ -28,3 +28,7 @@ kotlin {
 
 // APK file name carries the version: BikeScreen-v0.2.0-debug.apk / -release.apk
 base { archivesName.set("BikeScreen-v${android.defaultConfig.versionName}") }
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+}
