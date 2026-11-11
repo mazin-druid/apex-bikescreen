@@ -131,6 +131,7 @@ object BikeState {
     var mainBattery: List<String>? = null
     var projection: ProjectionInfo? = null
     var speed: Int? = null // km/h from the main phone's GPS
+    var lean: Int? = null // measured lean in degrees (left negative); null = animate from the turns
     var phoneDark = false // the main phone's own screen is blacked out for riding
     val catalog = AppCatalog()
     val icons = HashMap<String, Bitmap>()
@@ -147,6 +148,8 @@ object BikeState {
             "c" -> call = null
             "B" -> mainBattery = p
             "S" -> speed = p.getOrNull(1)?.toIntOrNull()
+            "A" -> lean = p.getOrNull(1)?.toIntOrNull()
+            "a" -> lean = null
             "P" -> phoneDark = p.getOrNull(1) == "0"
             "W" -> projection = p.takeIf { it.size >= 4 }?.let { ProjectionInfo(it[1].split(',').filter { h -> h.isNotBlank() }, it[2].toIntOrNull() ?: return@let null, it[3]) }
             "w" -> projection = null

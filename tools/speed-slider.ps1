@@ -85,8 +85,18 @@ $slider.Size = New-Object System.Drawing.Size(428, 45)
 $slider.BackColor = $bg
 $form.Controls.Add($slider)
 
+$leanout = New-Object System.Windows.Forms.Label
+$leanout.Font = New-Object System.Drawing.Font("Segoe UI", 16, [System.Drawing.FontStyle]::Bold)
+$leanout.ForeColor = $sign
+$leanout.Location = New-Object System.Drawing.Point(300, 100)
+$leanout.Size = New-Object System.Drawing.Size(150, 34)
+$leanout.TextAlign = "MiddleRight"
+$leanout.Text = "upright"
+$form.Controls.Add($leanout)
+$readout.Size = New-Object System.Drawing.Size(280, 80)
+
 $hint = New-Object System.Windows.Forms.Label
-$hint.Text = "Drag to ride. Arrow keys: 1 km/h steps, Page Up/Down: 10."
+$hint.Text = "Up/Down: speed  -  Left/Right: lean 5 deg  -  Space: upright"
 $hint.ForeColor = $dust
 $hint.Location = New-Object System.Drawing.Point(20, 208)
 $hint.AutoSize = $true
@@ -103,8 +113,11 @@ function New-Button($text, $x, $color, $fore) {
     $b.ForeColor = $fore
     $b.Font = New-Object System.Drawing.Font("Segoe UI", 11, [System.Drawing.FontStyle]::Bold)
     $form.Controls.Add($b)
+    $b.Add_Click({ $slider.Focus() }) # hand the arrow keys back to riding
     $b
 }
+$form.Add_Shown({ $slider.Focus() })
+$phones.Add_SelectedIndexChanged({ $slider.Focus() })
 $stopBtn = New-Button "Stop (0)" 20 $card $chalk
 $cityBtn = New-Button "City 40" 165 $card $chalk
 $gpsBtn  = New-Button "Real GPS" 310 $sign ([System.Drawing.Color]::FromArgb(18, 20, 22))
@@ -125,10 +138,33 @@ $timer.Add_Tick({
 })
 $timer.Start()
 
+# Keys go to the window first: Up/Down ride the speed, Left/Right lean, Space sits upright.
+$script:lean = 0
+function Set-Lean([int]$deg) {
+    $script:lean = [Math]::Max(-60, [Math]::Min(60, $deg))
+    $leanout.Text = if ($script:lean -eq 0) { "upright" } elseif ($script:lean -lt 0) { "< $(-$script:lean) deg" } else { "$($script:lean) deg >" }
+    Send-Sim (Selected-Serial) "--ei lean $($script:lean)"
+}
+$form.KeyPreview = $true
+$form.Add_KeyDown({
+    $k = $_.KeyCode
+    switch ($k) {
+        "Up"    { $slider.Value = [Math]::Min($slider.Maximum, $slider.Value + 1) }
+        "Down"  { $slider.Value = [Math]::Max($slider.Minimum, $slider.Value - 1) }
+        "Left"  { Set-Lean ($script:lean - 5) }
+        "Right" { Set-Lean ($script:lean + 5) }
+        "Space" { Set-Lean 0 }
+        default { return }
+    }
+    $_.SuppressKeyPress = $true # don't let the slider also move on Left/Right
+    $_.Handled = $true
+})
+
 $stopBtn.Add_Click({ $slider.Value = 0 })
 $cityBtn.Add_Click({ $slider.Value = 40 })
 $gpsBtn.Add_Click({
-    Send-Sim (Selected-Serial) "--ez gps true"
+    Send-Sim (Selected-Serial) "--ez gps true --ez leanoff true"
+    $script:lean = 0; $leanout.Text = "auto"
     $script:lastSent = $slider.Value   # don't immediately re-send the slider value
     $readout.Text = "Real GPS"
 })

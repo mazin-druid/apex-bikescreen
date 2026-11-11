@@ -327,6 +327,7 @@ class MainActivity : Activity() {
         window.statusBarColor = Palette.BG
         preferFastestRefresh()
         window.navigationBarColor = Palette.BG
+        if (BuildConfig.DEBUG) intent.getStringExtra("light")?.let { Daylight.forced = runCatching { Daylight.valueOf(it) }.getOrNull() }
         when (val role = prefs.getString("role", null)) {
             null -> showPicker()
             else -> continueAs(role)

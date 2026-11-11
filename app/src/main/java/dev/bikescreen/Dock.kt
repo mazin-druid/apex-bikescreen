@@ -98,7 +98,6 @@ class BikeActivity : Activity() {
     private lateinit var smoothScore: TextView
     private lateinit var smoothCaption: TextView
     private lateinit var speedLines: SpeedLines
-    private lateinit var approachBar: View
     private lateinit var roadScene: RoadScene
     private lateinit var stopCard: FrameLayout
     private lateinit var stopVerdict: TextView
@@ -106,7 +105,6 @@ class BikeActivity : Activity() {
     private lateinit var stopSmooth: TextView
     private lateinit var stopTime: TextView
     private var lastManeuver: String? = null
-    private var maneuverMax = 0.0
     private var pulse: android.animation.ValueAnimator? = null
     private var lastPinnedKey = ""
     private var bikeBattery = "--"
@@ -700,7 +698,6 @@ class BikeActivity : Activity() {
         if (step.instruction != lastManeuver) {
             val first = lastManeuver == null
             lastManeuver = step.instruction
-            maneuverMax = 0.0
             if (!first) {
                 navCard.translationX = dp(70).toFloat(); navCard.alpha = 0f
                 navCard.animate().translationX(0f).alpha(1f).setDuration(480).setInterpolator(Motion.spring).withLayer().start()
@@ -709,23 +706,18 @@ class BikeActivity : Activity() {
         }
         val m = Maneuver.meters(step.distance)
         if (m == null) {
-            approachBar.visibility = View.GONE
             stopPulse()
             return
         }
-        if (m > maneuverMax) maneuverMax = m
-        approachBar.visibility = View.GONE // the road scene shows the approach now
         roadScene.kind = step.kind
-        roadScene.approach = (1 - m / maneuverMax).toFloat().coerceIn(0f, 1f)
-        approachBar.animate().scaleX((1 - m / maneuverMax).toFloat().coerceIn(0.02f, 1f))
-            .setDuration(450).setInterpolator(Motion.arrive).start()
+        // the scene builds over the last 400 m, however far away the turn was when we first heard of it
+        roadScene.approach = (1 - m / 400.0).toFloat().coerceIn(0f, 1f)
         if (m <= 80) startPulse() else stopPulse()
     }
 
     private fun clearTurn() {
         if (::roadScene.isInitialized) { roadScene.kind = Maneuver.Kind.NONE; roadScene.approach = 0f }
         lastManeuver = null
-        approachBar.visibility = View.GONE
         stopPulse()
     }
 
@@ -781,16 +773,6 @@ class BikeActivity : Activity() {
             roadScene = RoadScene(context)
             addView(roadScene, FrameLayout.LayoutParams(-1, -1))
             addView(navCard, FrameLayout.LayoutParams(-1, -1))
-            // approach bar: fills as the turn gets closer
-            approachBar = View(context).apply {
-                background = rounded(0x990A0B0D.toInt(), 3)
-                pivotX = 0f
-                scaleX = 0f
-                visibility = View.GONE
-            }
-            addView(approachBar, FrameLayout.LayoutParams(-1, dp(7), Gravity.BOTTOM).apply {
-                setMargins(dp(22), 0, dp(22), dp(16))
-            })
             addView(mapHolder, FrameLayout.LayoutParams(-1, -1))
             // speed lines streak in from the edges over the sign / map
             speedLines = SpeedLines(context)
@@ -1064,6 +1046,7 @@ class BikeActivity : Activity() {
         speedView.text = kmh?.toString() ?: "0"
         gauge.setSpeed(kmh, profile.gaugeMax)
         roadScene.speed = ((kmh ?: 0).toFloat() / profile.gaugeMax).coerceIn(0f, 1f)
+        roadScene.measuredLean = BikeState.lean?.toFloat()
         // speed lines grow with speed (as a share of this bike's range), only while actually moving
         speedLines.setIntensity(if (kmh != null && kmh >= RideStats.MOVING_KMH && openPkg == null) kmh.toFloat() / profile.gaugeMax * 0.9f else 0f)
         speedView.setTextColor(if (kmh == null) Palette.DIM else Palette.TEXT) // dim 0 until GPS has a fix

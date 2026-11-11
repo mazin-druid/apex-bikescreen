@@ -406,6 +406,7 @@ class MainLinkService : Service() {
      * Debug-only ride simulator, driven from the PC:  adb shell am broadcast -a dev.bikescreen.SIM
      *   --ei kmh 45                      fake speed (real GPS is ignored until  --ez gps true)
      *   --es nav "200 m|Turn right onto Main St"   fake next turn;   --ez navoff true  ends it
+     *   --ei lean -30                    fake lean angle, left negative;   --ez leanoff true  back to auto
      * Needs the DUMP permission to send, which the adb shell has and normal apps don't.
      */
     @Volatile private var simulating = false
@@ -420,6 +421,8 @@ class MainLinkService : Service() {
                 MainState.publish(Protocol.encode("N", p.getOrElse(0) { "" }, p.getOrElse(1) { "" }))
             }
             if (i.getBooleanExtra("navoff", false)) MainState.publish("n")
+            if (i.hasExtra("lean")) MainState.publish(Protocol.encode("A", i.getIntExtra("lean", 0).coerceIn(-60, 60)))
+            if (i.getBooleanExtra("leanoff", false)) MainState.publish("a")
             if (i.getBooleanExtra("gps", false)) simulating = false
         }
     }
