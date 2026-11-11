@@ -61,9 +61,13 @@ class RideBlankActivity : Activity() {
         ring = HoldRing(this).apply { alpha = 0f }
         hint = TextView(this).apply {
             text = "Riding — your apps are on the bike.\nTo use this phone: hold a volume button for 3 seconds, or press power twice."
-            setTextColor(0xFF5A5A5A.toInt())
-            textSize = 15f
+            // bold, white and big: the panel sits at minimum brightness, so faint grey was unreadable
+            setTextColor(Color.WHITE)
+            textSize = 20f
+            typeface = android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.BOLD)
+            setLineSpacing(0f, 1.15f)
             gravity = Gravity.CENTER
+            setPadding(dpx(28), 0, dpx(28), 0)
         }
         setContentView(FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)

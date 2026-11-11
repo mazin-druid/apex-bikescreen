@@ -159,7 +159,8 @@ class MainLinkService : Service() {
     // ---- finding bike screens ----
 
     /** Search while not connected, or while the app is open (to keep the Nearby list fresh). */
-    private fun updateScan() = if (gatt == null || MainState.uiVisible) scan() else stopScan()
+    /** Search only while we have no bike. Once connected, scanning stops to save battery. */
+    private fun updateScan() = if (gatt == null) scan() else stopScan()
 
     private fun scan() {
         if (scanning) return

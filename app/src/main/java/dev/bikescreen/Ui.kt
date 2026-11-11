@@ -613,7 +613,7 @@ class MainActivity : Activity() {
 
             // --- nearby, not yet paired ---
             nearbyBox.removeAllViews()
-            searching.text = if (MainState.running) "Searching…" else ""
+            searching.text = if (MainState.running && MainState.connectedId == null) "Searching…" else ""
             val fresh = MainState.nearby.values
                 .filter { it.id !in pairs && now - it.seenAt < 8000 }
                 .sortedByDescending { it.rssi }
@@ -621,6 +621,13 @@ class MainActivity : Activity() {
                 nearbyBox.addView(card().apply {
                     addView(text(17f, lines = 2).apply { text = "The link is off, so nothing is being searched." })
                     addView(pill("Turn on link", Palette.GREEN, 17f) { startLink() }, wrap(0).apply { topMargin = dp(12) })
+                }, wrap())
+            } else if (MainState.connectedId != null) {
+                nearbyBox.addView(card().apply {
+                    addView(text(17f, bold = true).apply { text = "Search paused" })
+                    addView(text(14f, Palette.DIM, lines = 3).apply {
+                        text = "You're connected, so BikeScreen stopped searching to save battery. It searches again if the bike disconnects."
+                    })
                 }, wrap())
             } else if (fresh.isEmpty()) {
                 nearbyBox.addView(card().apply {
