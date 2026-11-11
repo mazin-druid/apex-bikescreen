@@ -49,6 +49,7 @@ class BikeActivity : Activity() {
     private lateinit var navArrow: Icon
     private lateinit var navDist: TextView
     private lateinit var navInstruction: TextView
+    private lateinit var mapBtn: TextView
     private lateinit var song: TextView
     private lateinit var artist: TextView
     private lateinit var play: Icon
@@ -238,6 +239,11 @@ class BikeActivity : Activity() {
                 gravity = Gravity.CENTER_VERTICAL
                 addView(navDist)
                 addView(navInstruction.apply { setPadding(0, dp(2), 0, 0) })
+                // shown only while navigating: jump straight to the full map
+                mapBtn = pill("Show map", Palette.INK, 16f, Palette.SIGN) { openApp(PhoneListener.MAPS) }.apply {
+                    setPadding(dp(18), dp(9), dp(18), dp(9)); visibility = View.GONE
+                }
+                addView(mapBtn, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(12) })
             }, LinearLayout.LayoutParams(0, -1, 1f).apply { leftMargin = dp(10) })
             onTap { if (BikeState.connected) openApp(PhoneListener.MAPS) }
         }
@@ -616,6 +622,8 @@ class BikeActivity : Activity() {
                 }
             }
         }
+
+        mapBtn.visibility = if (s.connected && s.nav != null) View.VISIBLE else View.GONE
 
         song.text = s.media?.getOrNull(1)?.ifEmpty { null } ?: "Nothing playing"
         artist.text = s.media?.getOrNull(2)?.ifEmpty { null } ?: " "
