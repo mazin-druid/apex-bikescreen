@@ -112,7 +112,16 @@ internal fun Context.wrap(gap: Int = 6) =
 internal class Icon(ctx: Context, kind: String) : View(ctx) {
     var kind = kind
         set(v) { field = v; invalidate() }
+    /** Colour of the drawing (chalk by default, ink on the yellow sign). */
+    var tint = Palette.TEXT
+        set(v) { field = v; paint.color = v; line.color = v; invalidate() }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.TEXT }
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Palette.TEXT
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
     private val path = Path()
 
     override fun onDraw(c: Canvas) {
@@ -120,6 +129,7 @@ internal class Icon(ctx: Context, kind: String) : View(ctx) {
         val x = width / 2f
         val y = height / 2f
         path.reset()
+        if (kind.startsWith("turn_")) return drawTurn(c, x, y, minOf(width, height) * 0.36f)
         fun triangle(tip: Float, base: Float) {
             path.moveTo(base, y - s); path.lineTo(tip, y); path.lineTo(base, y + s); path.close()
         }
@@ -147,6 +157,75 @@ internal class Icon(ctx: Context, kind: String) : View(ctx) {
             }
         }
         c.drawPath(path, paint)
+    }
+
+    /** Road-sign manoeuvre arrows: turn_left, turn_right, turn_straight, turn_uturn, turn_roundabout, turn_arrive. */
+    private fun drawTurn(c: Canvas, x: Float, y: Float, k: Float) {
+        line.strokeWidth = k * 0.26f
+        val stem = Path()
+        val head = Path()
+        fun headAt(tx: Float, ty: Float, dx: Float, dy: Float) { // arrow head pointing along (dx, dy)
+            val w = k * 0.42f
+            head.moveTo(tx + dx * w, ty + dy * w)
+            head.lineTo(tx - dy * w, ty + dx * w)
+            head.lineTo(tx + dy * w, ty - dx * w)
+            head.close()
+        }
+        when (kind) {
+            "turn_straight" -> { stem.moveTo(x, y + k); stem.lineTo(x, y - k * 0.3f); headAt(x, y - k * 0.45f, 0f, -1f) }
+            "turn_right" -> {
+                stem.moveTo(x - k * 0.45f, y + k); stem.lineTo(x - k * 0.45f, y - k * 0.05f)
+                stem.quadTo(x - k * 0.45f, y - k * 0.45f, x - k * 0.05f, y - k * 0.45f); stem.lineTo(x + k * 0.25f, y - k * 0.45f)
+                headAt(x + k * 0.4f, y - k * 0.45f, 1f, 0f)
+            }
+            "turn_left" -> {
+                stem.moveTo(x + k * 0.45f, y + k); stem.lineTo(x + k * 0.45f, y - k * 0.05f)
+                stem.quadTo(x + k * 0.45f, y - k * 0.45f, x + k * 0.05f, y - k * 0.45f); stem.lineTo(x - k * 0.25f, y - k * 0.45f)
+                headAt(x - k * 0.4f, y - k * 0.45f, -1f, 0f)
+            }
+            "turn_uturn" -> {
+                stem.moveTo(x + k * 0.45f, y + k); stem.lineTo(x + k * 0.45f, y - k * 0.3f)
+                stem.cubicTo(x + k * 0.45f, y - k * 1.0f, x - k * 0.45f, y - k * 1.0f, x - k * 0.45f, y - k * 0.3f)
+                stem.lineTo(x - k * 0.45f, y + k * 0.1f)
+                headAt(x - k * 0.45f, y + k * 0.25f, 0f, 1f)
+            }
+            "turn_roundabout" -> {
+                c.drawCircle(x, y + k * 0.15f, k * 0.45f, line)
+                stem.moveTo(x, y + k * 0.6f); stem.lineTo(x, y + k * 1.0f)
+                stem.moveTo(x + k * 0.32f, y - k * 0.17f); stem.lineTo(x + k * 0.55f, y - k * 0.55f)
+                headAt(x + k * 0.62f, y - k * 0.67f, 0.5f, -0.87f)
+            }
+            "turn_arrive" -> {
+                c.drawCircle(x, y - k * 0.2f, k * 0.5f, paint)
+                head.moveTo(x - k * 0.42f, y + k * 0.05f); head.lineTo(x, y + k); head.lineTo(x + k * 0.42f, y + k * 0.05f); head.close()
+                c.drawPath(head, paint)
+                paint.color = if (tint == Palette.INK) Palette.SIGN else Palette.BG
+                c.drawCircle(x, y - k * 0.2f, k * 0.2f, paint)
+                paint.color = tint
+                return
+            }
+            else -> return
+        }
+        c.drawPath(stem, line)
+        c.drawPath(head, paint)
+    }
+}
+
+/** A dashed road-marking line: the seam between the dock and the stage. */
+internal class LaneLine(ctx: Context, private val vertical: Boolean) : View(ctx) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x66FFC629 }
+
+    override fun onDraw(c: Canvas) {
+        val thick = if (vertical) width.toFloat() else height.toFloat()
+        val dash = thick * 6
+        val gap = thick * 4
+        var p = gap / 2
+        val end = if (vertical) height.toFloat() else width.toFloat()
+        while (p < end) {
+            if (vertical) c.drawRoundRect(0f, p, thick, minOf(p + dash, end), thick / 2, thick / 2, paint)
+            else c.drawRoundRect(p, 0f, minOf(p + dash, end), thick, thick / 2, thick / 2, paint)
+            p += dash + gap
+        }
     }
 }
 
