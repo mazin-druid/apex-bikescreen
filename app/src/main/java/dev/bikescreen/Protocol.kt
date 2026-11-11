@@ -34,7 +34,7 @@ object Protocol {
     const val ID_BYTES = 6
     const val NAME_BYTES = 15
 
-    val COMMANDS = setOf("PLAY", "NEXT", "PREV", "VUP", "VDN", "ANS", "END")
+    val COMMANDS = setOf("PLAY", "NEXT", "PREV", "VUP", "VDN", "ANS", "END", "APPS")
 
     fun encode(vararg parts: Any): String =
         parts.joinToString("|") { it.toString().replace('|', '/').take(80) }
@@ -89,6 +89,10 @@ class Saved(ctx: Context) {
 /** Main phone state. All access happens on the main thread. */
 object MainState {
     val latest = LinkedHashMap<Char, String>() // last value of each message type
+    /** Bulk messages (app list, icons) sent in order whenever no live update is waiting. */
+    val bulk = ArrayDeque<String>()
+    var kick: (() -> Unit)? = null
+    var payload = 20
     var onChange: ((Char) -> Unit)? = null
     var running = false
     var status = "Link is off"

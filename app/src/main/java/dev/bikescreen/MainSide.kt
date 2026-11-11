@@ -81,6 +81,7 @@ class MainLinkService : Service() {
         }
         MainState.forget = { id -> forget(id) }
         MainState.refreshScan = { updateScan() }
+        MainState.kick = { pump() }
 
         registerReceiver(btState, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
         registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -98,7 +99,7 @@ class MainLinkService : Service() {
         callWatcher?.let { telephony?.unregisterTelephonyCallback(it) }
         MainState.apply {
             running = false
-            onChange = null; connect = null; disconnect = null; forget = null; refreshScan = null
+            onChange = null; connect = null; disconnect = null; forget = null; refreshScan = null; kick = null
             nearby.clear()
             status = "Link is off"
             changed()
@@ -183,6 +184,7 @@ class MainLinkService : Service() {
         stateChar = null
         writing = false
         retries = 0
+        MainState.bulk.clear()
         MainState.connectedId = null
         MainState.connectingId = null
         status(why)
@@ -228,7 +230,7 @@ class MainLinkService : Service() {
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
             handler.post {
-                if (status == BluetoothGatt.GATT_SUCCESS) payload = mtu - 3
+                if (status == BluetoothGatt.GATT_SUCCESS) { payload = mtu - 3; MainState.payload = payload }
                 g.discoverServices()
             }
         }
@@ -265,7 +267,7 @@ class MainLinkService : Service() {
 
     private fun command(value: ByteArray) {
         val cmd = value.toString(Charsets.UTF_8)
-        if (cmd in Protocol.COMMANDS) handler.post { Commands.run(this, cmd) }
+        if (cmd in Protocol.COMMANDS || AppMessages.parseOpen(cmd) != null) handler.post { Commands.run(this, cmd) }
     }
 
     /** Ask for button presses. The link is encrypted, so the first time this triggers pairing. */
@@ -291,9 +293,15 @@ class MainLinkService : Service() {
         val g = gatt ?: return
         val c = stateChar ?: return
         if (writing || MainState.connectedId == null) return
-        val key = queue.firstOrNull() ?: return
-        queue.remove(key)
-        val msg = MainState.latest[key] ?: return pump()
+        // live updates (music, calls, turns) always go before bulk app-list traffic
+        val key = queue.firstOrNull()
+        val msg: String
+        if (key != null) {
+            queue.remove(key)
+            msg = MainState.latest[key] ?: return pump()
+        } else {
+            msg = MainState.bulk.removeFirstOrNull() ?: return
+        }
         val bytes = Protocol.fit(msg, payload)
         val type = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         writing = if (Build.VERSION.SDK_INT >= 33) {
@@ -303,8 +311,12 @@ class MainLinkService : Service() {
             c.value = bytes
             g.writeCharacteristic(c)
         }
-        if (writing) handler.postDelayed(unstick, 3000)
-        else { queue.add(key); handler.postDelayed({ pump() }, 100) } // radio busy
+        if (writing) {
+            handler.postDelayed(unstick, 3000)
+        } else { // radio busy: put it back and retry shortly
+            if (key != null) queue.add(key) else MainState.bulk.addFirst(msg)
+            handler.postDelayed({ pump() }, 100)
+        }
     }
 
     // ---- phone events ----
@@ -383,6 +395,8 @@ object Commands {
                 val telecom = ctx.getSystemService(TelecomManager::class.java)
                 if (cmd == "ANS") telecom.acceptRingingCall() else telecom.endCall()
             }
+            "APPS" -> AppSource.send(ctx)
+            else -> AppMessages.parseOpen(cmd)?.let { /* projection (next plan) opens it on the hidden display */ }
         }
     }
 }
@@ -443,7 +457,8 @@ class PhoneListener : NotificationListenerService() {
                 "M",
                 m?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: "",
                 m?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: "",
-                if (c.playbackState?.state == PlaybackState.STATE_PLAYING) 1 else 0
+                if (c.playbackState?.state == PlaybackState.STATE_PLAYING) 1 else 0,
+                c.packageName
             )
         )
     }
