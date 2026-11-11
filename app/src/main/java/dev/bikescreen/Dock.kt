@@ -335,8 +335,14 @@ class BikeActivity : Activity() {
         }
         railSpeed = text(15f, Palette.TEXT, bold = true, lines = 1).apply { gravity = Gravity.CENTER }
         r.addView(railSpeed, LinearLayout.LayoutParams(-2, -2).apply { val m = dp(3); setMargins(m, m, m, m) })
+        // Home first and in the accent colour: one tap from any app back to the bike home screen
+        r.addView(Icon(this, "home").apply {
+            tint = Palette.INK
+            background = keyBg(Palette.SIGN, d / 2)
+            val p = dp(d / 4); setPadding(p, p, p, p)
+            onTap { goHome() }
+        }, lp())
         r.addView(roundButton("grid", d, Palette.RAISED) { openLauncher() }, lp())
-        r.addView(railApp, lp())
         r.addView(roundButton("back", d) { if (screen.streaming) screen.back() else goHome() }, lp())
         r.addView(roundButton("minus", d) { send("VDN") }, lp())
         r.addView(roundButton("plus", d) { send("VUP") }, lp())
