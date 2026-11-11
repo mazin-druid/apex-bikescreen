@@ -57,4 +57,6 @@ class AppCatalogTest {
         feed(c, "1" to "youtube", "2" to "Maps", "3" to "clock")
         assertEquals(listOf("clock", "Maps", "youtube"), c.sorted().map { it.label })
     }
+
+    @Test fun zeroTotalIsIgnored() { val c = AppCatalog(); feed(c, "a" to "A"); assertFalse(c.receive(AppMessages.Entry(0, 0, "x", "X"))); assertEquals(setOf("a"), c.apps.keys) }
 }

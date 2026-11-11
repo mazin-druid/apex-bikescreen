@@ -17,7 +17,7 @@ object AppSource {
         val apps = pm.queryIntentActivities(launcher, 0)
             .filter { it.activityInfo.packageName != ctx.packageName }
             .distinctBy { it.activityInfo.packageName }
-            .map { Triple(it.activityInfo.packageName, it.loadLabel(pm).toString(), it) }
+            .map { Triple(it.activityInfo.packageName, it.loadLabel(pm).toString().replace('\n', ' ').replace('\t', ' '), it) }
             .sortedBy { it.second.lowercase() }
 
         val msgs = ArrayList<String>()

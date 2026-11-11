@@ -185,6 +185,8 @@ class MainLinkService : Service() {
         writing = false
         retries = 0
         MainState.bulk.clear()
+        payload = 20
+        MainState.payload = 20
         MainState.connectedId = null
         MainState.connectingId = null
         status(why)

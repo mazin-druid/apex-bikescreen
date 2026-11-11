@@ -14,6 +14,7 @@ class AppCatalog(private val maxRecents: Int = 2) {
 
     /** Feed one list entry. Returns true when a complete new list has replaced the old one. */
     fun receive(e: AppMessages.Entry): Boolean {
+        if (e.total <= 0) return false
         if (e.index == 0 || e.total != stagingTotal) {
             staging.clear()
             stagingTotal = e.total
