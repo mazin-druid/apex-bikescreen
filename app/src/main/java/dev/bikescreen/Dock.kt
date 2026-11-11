@@ -6,6 +6,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -13,6 +17,7 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.GridLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -21,34 +26,50 @@ import android.widget.TextView
 import android.widget.Toast
 
 /**
- * BIKE phone: the riding dock. Status strip on top, a stage (home or an app) in the middle,
- * and a dock that never moves (left rail in landscape, bottom bar in portrait).
- * Every app here belongs to the MAIN phone; the bike phone never opens its own apps.
+ * BIKE phone — the riding experience.
+ *
+ * Full-bleed stage: the dashboard when idle, the projected main-phone app when one is open.
+ * A slim translucent control rail floats over the leading edge (Apps, Home, Back, Volume).
+ * "Apps" slides up the launcher — a premium grid of the main phone's apps.
+ * The bike phone never opens its own apps.
  */
 class BikeActivity : Activity() {
-    private lateinit var linkView: TextView
-    private lateinit var batteryView: TextView
-    private lateinit var dockApps: LinearLayout
-    private lateinit var home: View
+    private lateinit var root: FrameLayout
+    private lateinit var screen: ProjectionScreen
+
+    // dashboard
+    private lateinit var dashboard: View
+    private lateinit var clock: TextClock
+    private lateinit var linkDot: TextView
+    private lateinit var batteryPhone: TextView
+    private lateinit var batteryBike: TextView
+    private lateinit var navCard: LinearLayout
+    private lateinit var navArrow: Icon
+    private lateinit var navDist: TextView
+    private lateinit var navInstruction: TextView
+    private lateinit var song: TextView
+    private lateinit var artist: TextView
+    private lateinit var play: Icon
+
+    // app stage placeholder (shown until the first frame arrives)
     private lateinit var appStage: LinearLayout
     private lateinit var appStageIcon: FrameLayout
     private lateinit var appStageName: TextView
     private lateinit var appStageNote: TextView
-    private lateinit var screen: ProjectionScreen
-    private lateinit var navCard: LinearLayout
-    private lateinit var navArrow: Icon
-    private lateinit var navMain: TextView
-    private lateinit var navSub: TextView
-    private lateinit var song: TextView
-    private lateinit var artist: TextView
-    private lateinit var play: Icon
+
+    // chrome over an open app
+    private lateinit var rail: LinearLayout
+    private lateinit var railApp: ImageView
+
+    // overlays
+    private lateinit var launcher: FrameLayout
+    private lateinit var launcherGrid: GridLayout
     private lateinit var callBanner: LinearLayout
     private lateinit var callKind: TextView
     private lateinit var caller: TextView
     private lateinit var accept: TextView
     private lateinit var decline: TextView
-    private lateinit var sheet: ScrollView
-    private lateinit var sheetBody: LinearLayout
+
     private var landscape = false
     private var openPkg: String? = null
     private var bikeBattery = "--"
@@ -57,7 +78,7 @@ class BikeActivity : Activity() {
     private val battery = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             val (pct, charging) = batteryOf(i)
-            bikeBattery = "$pct%" + if (charging) " ⚡" else ""
+            bikeBattery = "$pct%" + if (charging) "⚡" else ""
             render()
         }
     }
@@ -76,8 +97,11 @@ class BikeActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        val wasOpen = openPkg
+        val launcherOpen = ::launcher.isInitialized && launcher.visibility == View.VISIBLE
         build()
-        openPkg?.let { openApp(it) }
+        wasOpen?.let { openApp(it) }
+        if (launcherOpen) openLauncher()
         render()
     }
 
@@ -85,7 +109,7 @@ class BikeActivity : Activity() {
         super.onStart()
         BikeState.listeners.add(render)
         registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        window.insetsController?.hide(WindowInsets.Type.statusBars()) // nav bar stays: Back/Home always work
+        window.insetsController?.hide(WindowInsets.Type.statusBars())
         render()
     }
 
@@ -95,218 +119,322 @@ class BikeActivity : Activity() {
         super.onStop()
     }
 
-    /** Back closes the app sheet, then the open app, then leaves to the phone's home screen. */
     @Deprecated("Still called for apps without predictive back")
     override fun onBackPressed() {
         when {
-            sheet.visibility == View.VISIBLE -> sheet.visibility = View.GONE
-            openPkg != null && screen.streaming -> screen.back() // back inside the projected app
+            launcher.visibility == View.VISIBLE -> closeLauncher()
+            openPkg != null && screen.streaming -> screen.back()
             openPkg != null -> goHome()
             else -> moveTaskToBack(true)
         }
     }
+
+    // ---------- premium surfaces ----------
+
+    /** A raised "key": solid fill with a faint top-light, like a backlit button. */
+    private fun keyBg(color: Int, radius: Int = 20): LayerDrawable {
+        val base = rounded(color, radius)
+        val gloss = GradientDrawable(
+            GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x14FFFFFF, 0x00FFFFFF, 0x10000000)
+        ).apply { cornerRadius = dp(radius).toFloat() }
+        return LayerDrawable(arrayOf(base, gloss))
+    }
+
+    private fun roundButton(kind: String, diameter: Int = 56, bg: Int = 0xCC20242B.toInt(), action: () -> Unit): View =
+        Icon(this, kind).apply {
+            background = keyBg(bg, diameter / 2)
+            setPadding(dp(diameter / 4), dp(diameter / 4), dp(diameter / 4), dp(diameter / 4))
+            onTap(action)
+        }
 
     // ---------- layout ----------
 
     private fun build() {
         landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
-        val strip = buildStatusStrip()
-        home = buildHome()
-        appStage = buildAppStage()
         screen = ProjectionScreen(this) { render() }
-        val stage = FrameLayout(this).apply {
-            addView(home)
-            addView(screen.view.apply { visibility = View.GONE })
-            addView(appStage)
-        }
-        val dock = buildDock()
+        dashboard = buildDashboard()
+        appStage = buildAppStage()
+        rail = buildRail()
+        launcher = buildLauncher()
         callBanner = buildCallBanner()
-        sheet = buildSheet()
 
-        val main = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        main.addView(strip, LinearLayout.LayoutParams(-1, -2))
-        main.addView(stage, LinearLayout.LayoutParams(-1, 0, 1f))
-
-        val shell = if (landscape) {
-            LinearLayout(this).apply {
-                addView(dock, LinearLayout.LayoutParams(dp(104), -1))
-                // dashed road marking between the dock and the stage
-                addView(LaneLine(context, vertical = true), LinearLayout.LayoutParams(dp(3), -1).apply {
-                    setMargins(dp(6), dp(18), dp(6), dp(18))
-                })
-                addView(main, LinearLayout.LayoutParams(0, -1, 1f))
-            }
-        } else {
-            main.apply {
-                addView(LaneLine(context, vertical = false), LinearLayout.LayoutParams(-1, dp(3)).apply {
-                    setMargins(dp(18), dp(6), dp(18), dp(6))
-                })
-                addView(dock, LinearLayout.LayoutParams(-1, dp(96)))
-            }
-        }
-
-        setContentView(FrameLayout(this).apply {
+        root = FrameLayout(this).apply {
             setBackgroundColor(Palette.BG)
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            addView(shell)
-            addView(callBanner, FrameLayout.LayoutParams(-1, dp(120), Gravity.BOTTOM).apply {
-                setMargins(if (landscape) dp(116) else dp(6), 0, dp(6), if (landscape) dp(6) else dp(108))
+            addView(screen.view, FrameLayout.LayoutParams(-1, -1))           // live app, full-bleed
+            addView(dashboard, FrameLayout.LayoutParams(-1, -1))             // idle dashboard
+            addView(appStage, FrameLayout.LayoutParams(-1, -1))              // app placeholder
+            addView(rail, FrameLayout.LayoutParams(-2, -2,                   // floating controls
+                (if (landscape) Gravity.START else Gravity.BOTTOM) or Gravity.CENTER_HORIZONTAL or Gravity.CENTER_VERTICAL).apply {
+                val m = dp(10); setMargins(m, m, m, m)
             })
-            addView(sheet)
-        })
+            addView(callBanner, FrameLayout.LayoutParams(-1, dp(118), Gravity.TOP).apply {
+                val m = dp(10); setMargins(m, m, m, m)
+            })
+            addView(launcher, FrameLayout.LayoutParams(-1, -1))              // app deck
+        }
+        setContentView(root)
     }
 
-    private fun buildStatusStrip(): View {
-        linkView = text(14f, Palette.DIM, bold = true)
-        batteryView = text(14f, Palette.DIM, bold = true)
-        val clock = TextClock(this).apply {
-            textSize = 15f
-            setTextColor(Palette.TEXT)
-            typeface = android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.BOLD)
+    // ----- dashboard -----
+
+    private fun buildDashboard(): View {
+        clock = TextClock(this).apply {
+            format12Hour = "h:mm"; format24Hour = "H:mm"
+            textSize = 16f; setTextColor(Palette.TEXT)
+            typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
         }
-        return LinearLayout(this).apply {
+        linkDot = text(14f, Palette.DIM, bold = true)
+        batteryPhone = batteryPill("Phone")
+        batteryBike = batteryPill("Bike")
+        val status = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(16), dp(12), dp(16), dp(4))
             addView(clock, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(14) })
-            addView(linkView, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(batteryView, LinearLayout.LayoutParams(-2, -2))
+            addView(linkDot, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(batteryPhone, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
+            addView(batteryBike, LinearLayout.LayoutParams(-2, -2))
         }
-    }
 
-    private fun buildHome(): View {
-        // The road sign: drawn arrow on the left, distance in big numerals, the street underneath.
         navArrow = Icon(this, "turn_straight").apply { tint = Palette.INK }
-        navMain = text(if (landscape) 54f else 64f, Palette.INK, bold = true, lines = 2).apply {
-            letterSpacing = -0.02f
-            includeFontPadding = false
+        navDist = text(if (landscape) 60f else 70f, Palette.INK, bold = true, lines = 1).apply {
+            letterSpacing = -0.03f; includeFontPadding = false
         }
-        navSub = text(21f, 0xCC121416.toInt(), lines = 3)
-        navCard = card(vertical = false).apply {
+        navInstruction = text(22f, 0xDD0C0E11.toInt(), lines = 2)
+        navCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = rounded(Palette.SIGN, 8)
-            setPadding(dp(14), dp(16), dp(22), dp(16))
-            addView(navArrow, LinearLayout.LayoutParams(dp(if (landscape) 104 else 120), -1))
+            background = keyBg(Palette.SIGN, 22)
+            setPadding(dp(18), dp(16), dp(24), dp(16))
+            addView(navArrow, LinearLayout.LayoutParams(dp(if (landscape) 96 else 112), -1))
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_VERTICAL
-                addView(navMain)
-                addView(navSub.apply { setPadding(0, dp(4), 0, 0) })
-            }, LinearLayout.LayoutParams(0, -1, 1f).apply { leftMargin = dp(6) })
+                addView(navDist)
+                addView(navInstruction.apply { setPadding(0, dp(2), 0, 0) })
+            }, LinearLayout.LayoutParams(0, -1, 1f).apply { leftMargin = dp(10) })
             onTap { if (BikeState.connected) openApp(PhoneListener.MAPS) }
         }
 
-        song = text(22f, bold = true)
-        artist = text(16f, Palette.DIM)
-        play = iconButton("play") { send("PLAY") }
-        val music = card().apply {
+        song = text(22f, Palette.TEXT, bold = true, lines = 1)
+        artist = text(15f, Palette.DIM, lines = 1)
+        play = Icon(this, "play").apply { setPadding(dp(12), dp(12), dp(12), dp(12)); onTap { send("PLAY") } }
+        val nowPlaying = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = keyBg(Palette.CARD, 22)
+            setPadding(dp(20), dp(10), dp(12), dp(10))
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(song)
-                addView(artist.apply { setPadding(0, 0, 0, dp(10)) })
+                addView(song); addView(artist)
                 onTap { BikeState.media?.getOrNull(4)?.takeIf { it.isNotEmpty() }?.let { openApp(it) } }
-            })
-            addView(LinearLayout(context).apply {
-                addView(iconButton("prev") { send("PREV") }, fill(1f, vertical = false, gap = 5))
-                addView(play, fill(1.3f, vertical = false, gap = 5))
-                addView(iconButton("next") { send("NEXT") }, fill(1f, vertical = false, gap = 5))
-            }, LinearLayout.LayoutParams(-1, 0, 1f))
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(roundButton("prev", 52) { send("PREV") })
+            addView(play, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginStart = dp(4); marginEnd = dp(4) })
+            addView(roundButton("next", 52) { send("NEXT") })
+        }
+
+        val appsBtn = pill("Apps", Palette.RAISED, 18f) { openLauncher() }
+
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(4), dp(12), dp(12))
+            addView(navCard, LinearLayout.LayoutParams(-1, 0, 2.4f).apply { bottomMargin = dp(10) })
+            addView(nowPlaying, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(appsBtn, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(10) })
         }
 
         return LinearLayout(this).apply {
-            orientation = if (landscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-            addView(navCard, fill(1.2f, vertical = !landscape))
-            addView(music, fill(1f, vertical = !landscape))
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Palette.BG)
+            addView(status, LinearLayout.LayoutParams(-1, -2))
+            addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
         }
     }
+
+    private fun batteryPill(label: String) = text(13f, Palette.DIM, bold = true).apply {
+        background = rounded(Palette.CARD, 11)
+        setPadding(dp(10), dp(5), dp(10), dp(5))
+    }
+
+    // ----- app placeholder (until first frame) -----
 
     private fun buildAppStage(): LinearLayout {
         appStageIcon = FrameLayout(this)
-        appStageName = text(28f, bold = true).apply { gravity = Gravity.CENTER }
+        appStageName = text(26f, Palette.TEXT, bold = true, lines = 1).apply { gravity = Gravity.CENTER }
+        appStageNote = text(16f, Palette.DIM, lines = 4).apply { gravity = Gravity.CENTER }
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             visibility = View.GONE
-            setPadding(dp(32), dp(24), dp(32), dp(24))
-            addView(appStageIcon, LinearLayout.LayoutParams(dp(88), dp(88)))
-            addView(appStageName, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
-            addView(text(16f, Palette.DIM, lines = 4).also { appStageNote = it }.apply {
-                gravity = Gravity.CENTER
-                text = "Connecting to your phone…"
-            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-            addView(pill("Back to home", Palette.RAISED, 17f) { goHome() },
-                LinearLayout.LayoutParams(-2, dp(52)).apply { topMargin = dp(24) })
+            setBackgroundColor(Palette.BG)
+            setPadding(dp(40), dp(24), dp(40), dp(24))
+            addView(appStageIcon, LinearLayout.LayoutParams(dp(76), dp(76)))
+            addView(appStageName, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(16) })
+            addView(appStageNote, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(8) })
         }
     }
 
-    private fun buildDock(): View {
-        dockApps = LinearLayout(this).apply {
+    // ----- floating control rail -----
+
+    private fun buildRail(): LinearLayout {
+        val r = LinearLayout(this).apply {
             orientation = if (landscape) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
+            background = rounded(0xE6121519.toInt(), 30)
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            visibility = View.GONE
+            elevation = dp(8).toFloat()
         }
-        fun slot(v: View) = if (landscape) LinearLayout.LayoutParams(-1, 0, 1f) else LinearLayout.LayoutParams(0, -1, 1f)
-        return LinearLayout(this).apply {
-            orientation = if (landscape) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-            background = rounded(Palette.CARD, 26)
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            val homeBtn = iconButton("home", Palette.CARD) { goHome() }
-            addView(homeBtn, slot(homeBtn).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) })
-            addView(dockApps, if (landscape) LinearLayout.LayoutParams(-1, 0, 3f) else LinearLayout.LayoutParams(0, -1, 3f))
-            val all = iconButton("grid", Palette.CARD) { showSheet() }
-            addView(all, slot(all).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) })
-            val down = iconButton("minus", Palette.CARD) { send("VDN") }
-            addView(down, slot(down).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) })
-            val up = iconButton("plus", Palette.CARD) { send("VUP") }
-            addView(up, slot(up).apply { setMargins(dp(3), dp(3), dp(3), dp(3)) })
+        fun lp() = LinearLayout.LayoutParams(dp(54), dp(54)).apply { val m = dp(4); setMargins(m, m, m, m) }
+        railApp = ImageView(this).apply {
+            background = keyBg(Palette.SIGN, 27)
+            val p = dp(9); setPadding(p, p, p, p)
+            onTap { goHome() } // the live app's own tile → back to dashboard
+        }
+        r.addView(roundButton("grid", 54, Palette.RAISED) { openLauncher() }, lp())
+        r.addView(railApp, lp())
+        r.addView(roundButton("back", 54) { if (screen.streaming) screen.back() else goHome() }, lp())
+        r.addView(roundButton("minus", 54) { send("VDN") }, lp())
+        r.addView(roundButton("plus", 54) { send("VUP") }, lp())
+        return r
+    }
+
+    // ----- launcher (the deck) -----
+
+    private fun buildLauncher(): FrameLayout {
+        launcherGrid = GridLayout(this).apply {
+            columnCount = if (landscape) 6 else 4
+            alignmentMode = GridLayout.ALIGN_MARGINS
+        }
+        val header = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(18), dp(20), dp(10))
+            addView(text(26f, Palette.TEXT, bold = true).apply { text = "Apps" }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(pill("Home", Palette.RAISED, 15f) { goHome(); closeLauncher() }.apply {
+                setPadding(dp(18), dp(10), dp(18), dp(10))
+            }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
+            addView(pill("Exit", Palette.CARD, 15f, Palette.DIM) {
+                Toast.makeText(this@BikeActivity, "Hold Exit to leave BikeScreen", Toast.LENGTH_SHORT).show()
+            }.apply {
+                setPadding(dp(18), dp(10), dp(18), dp(10))
+                setOnLongClickListener { exit(); true }
+            }, LinearLayout.LayoutParams(-2, -2))
+        }
+        val hint = text(13f, Palette.DIM, lines = 1).apply {
+            text = "Tap to open · hold to pin"; setPadding(dp(22), 0, dp(20), dp(8))
+        }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            addView(launcherGrid, FrameLayout.LayoutParams(-1, -2))
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(0xF60C0E11.toInt())
+            addView(header, LinearLayout.LayoutParams(-1, -2))
+            addView(hint, LinearLayout.LayoutParams(-1, -2))
+            addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        return FrameLayout(this).apply {
+            visibility = View.GONE
+            isClickable = true
+            setOnClickListener { closeLauncher() } // tap the scrim edge to dismiss
+            addView(panel, FrameLayout.LayoutParams(-1, -1))
         }
     }
 
+    private fun fillLauncher() {
+        launcherGrid.removeAllViews()
+        val cols = launcherGrid.columnCount
+        val apps = BikeState.catalog.dock() + BikeState.catalog.sorted().filter { it.pkg !in BikeState.catalog.dock().map { d -> d.pkg } }
+        if (apps.isEmpty()) {
+            launcherGrid.addView(text(16f, Palette.DIM, lines = 3).apply {
+                text = if (BikeState.connected) "Loading your phone's apps…" else "Connect to your phone to see its apps."
+                setPadding(dp(10), dp(20), dp(10), dp(20))
+            })
+            return
+        }
+        apps.forEach { app ->
+            val pinned = app.pkg in BikeState.catalog.pins
+            val tile = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                background = pressable(Color.TRANSPARENT, 20)
+                setPadding(dp(6), dp(14), dp(6), dp(12))
+                val key = FrameLayout(context).apply {
+                    background = keyBg(Palette.RAISED, 22)
+                    addView(appIcon(app).also { it.setPadding(dp(12), dp(12), dp(12), dp(12)) }, FrameLayout.LayoutParams(-1, -1))
+                    if (pinned) addView(View(context).apply { background = rounded(Palette.SIGN, 3) },
+                        FrameLayout.LayoutParams(dp(18), dp(4), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(7) })
+                }
+                addView(key, LinearLayout.LayoutParams(dp(68), dp(68)))
+                addView(text(13f, Palette.TEXT, lines = 1).apply {
+                    text = app.label; gravity = Gravity.CENTER
+                }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+                onTap { openApp(app.pkg); closeLauncher() }
+                setOnLongClickListener {
+                    performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    val nowPinned = BikeState.catalog.togglePin(app.pkg)
+                    AppStore.savePrefs()
+                    Toast.makeText(context, if (nowPinned) "Pinned ${app.label}" else "Unpinned ${app.label}", Toast.LENGTH_SHORT).show()
+                    fillLauncher(); render()
+                    true
+                }
+            }
+            launcherGrid.addView(tile, GridLayout.LayoutParams().apply {
+                width = 0; height = -2
+                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1, 1f)
+                setGravity(Gravity.FILL_HORIZONTAL)
+            })
+            // GridLayout wraps every `cols` children automatically via columnCount
+        }
+    }
+
+    private fun openLauncher() {
+        fillLauncher()
+        launcher.visibility = View.VISIBLE
+        launcher.alpha = 0f
+        launcher.animate().alpha(1f).setDuration(140).start()
+    }
+
+    private fun closeLauncher() {
+        launcher.animate().alpha(0f).setDuration(120).withEndAction { launcher.visibility = View.GONE }.start()
+    }
+
+    // ----- call banner -----
+
     private fun buildCallBanner(): LinearLayout {
-        callKind = text(14f, Palette.DIM)
-        caller = text(26f, bold = true)
-        decline = pill("Decline", Palette.RED, 20f) { send("END") }
-        accept = pill("Answer", Palette.GREEN, 20f) { send("ANS") }
+        callKind = text(13f, Palette.DIM, bold = true)
+        caller = text(24f, Palette.TEXT, bold = true, lines = 1)
+        decline = pill("Decline", Palette.RED, 19f) { send("END") }
+        accept = pill("Answer", Palette.GREEN, 19f) { send("ANS") }
         return LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = rounded(Palette.RAISED, 26)
-            setPadding(dp(18), dp(12), dp(12), dp(12))
+            background = keyBg(Palette.RAISED, 24)
+            elevation = dp(10).toFloat()
+            setPadding(dp(20), dp(10), dp(12), dp(10))
             visibility = View.GONE
             isClickable = true
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(callKind)
-                addView(caller)
+                addView(callKind); addView(caller)
             }, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(decline, LinearLayout.LayoutParams(dp(130), -1).apply { leftMargin = dp(8) })
-            addView(accept, LinearLayout.LayoutParams(dp(130), -1).apply { leftMargin = dp(8) })
-        }
-    }
-
-    private fun buildSheet(): ScrollView {
-        sheetBody = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(24))
-        }
-        return ScrollView(this).apply {
-            setBackgroundColor(Palette.BG)
-            visibility = View.GONE
-            isClickable = true
-            addView(sheetBody)
+            addView(decline, LinearLayout.LayoutParams(dp(120), dp(56)).apply { marginStart = dp(8) })
+            addView(accept, LinearLayout.LayoutParams(dp(120), dp(56)).apply { marginStart = dp(8) })
         }
     }
 
     // ---------- behaviour ----------
 
-    private fun appIcon(app: AppCatalog.App): View {
+    private fun appIcon(app: AppCatalog.App): ImageView {
         val bmp = BikeState.icons[app.pkg]
-        return if (bmp != null) {
-            ImageView(this).apply { setImageBitmap(bmp); scaleType = ImageView.ScaleType.FIT_CENTER }
-        } else {
-            text(22f, bold = true).apply {
-                text = app.label.take(1).uppercase()
-                gravity = Gravity.CENTER
-                background = rounded(Palette.RAISED, 14)
+        return ImageView(this).apply {
+            if (bmp != null) setImageBitmap(bmp) else {
+                // a clean lettered fallback tile
+                setImageDrawable(null)
+                background = rounded(Palette.CARD, 16)
             }
+            scaleType = ImageView.ScaleType.FIT_CENTER
         }
     }
 
@@ -320,69 +448,13 @@ class BikeActivity : Activity() {
         appStageIcon.removeAllViews()
         appStageIcon.addView(appIcon(app), FrameLayout.LayoutParams(-1, -1))
         appStageName.text = app.label
-        sheet.visibility = View.GONE
+        BikeState.icons[pkg]?.let { railApp.setImageBitmap(it) } ?: railApp.setImageDrawable(null)
         render()
     }
 
     private fun goHome() {
         openPkg = null
         render()
-    }
-
-    private fun showSheet() {
-        sheetBody.removeAllViews()
-        sheetBody.addView(LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            addView(text(28f, bold = true).apply { text = "Your phone's apps" }, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(pill("Close", Palette.RAISED, 16f) { sheet.visibility = View.GONE }, LinearLayout.LayoutParams(-2, dp(48)))
-        })
-        sheetBody.addView(text(14f, Palette.DIM, lines = 2).apply {
-            text = "Tap to open. Hold to pin it to the dock."
-            setPadding(0, dp(4), 0, dp(12))
-        })
-
-        val apps = BikeState.catalog.sorted()
-        if (apps.isEmpty()) {
-            sheetBody.addView(card().apply {
-                addView(text(17f, lines = 3).apply {
-                    text = if (BikeState.connected) "Loading your phone's apps…" else "Connect to your phone to see its apps."
-                })
-            }, wrap())
-        }
-        val perRow = if (landscape) 6 else 4
-        apps.chunked(perRow).forEach { row ->
-            sheetBody.addView(LinearLayout(this).apply {
-                row.forEach { app ->
-                    addView(LinearLayout(context).apply {
-                        orientation = LinearLayout.VERTICAL
-                        gravity = Gravity.CENTER_HORIZONTAL
-                        background = pressable(Palette.BG, 18)
-                        setPadding(dp(4), dp(10), dp(4), dp(10))
-                        addView(appIcon(app), LinearLayout.LayoutParams(dp(56), dp(56)))
-                        addView(text(13f, if (app.pkg in BikeState.catalog.pins) Palette.SIGN else Palette.TEXT).apply {
-                            text = app.label
-                            gravity = Gravity.CENTER
-                        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
-                        onTap { openApp(app.pkg) }
-                        setOnLongClickListener {
-                            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            val pinned = BikeState.catalog.togglePin(app.pkg)
-                            AppStore.savePrefs()
-                            Toast.makeText(context, if (pinned) "Pinned ${app.label} to the dock" else "Removed ${app.label} from the dock", Toast.LENGTH_SHORT).show()
-                            showSheet()
-                            render()
-                            true
-                        }
-                    }, LinearLayout.LayoutParams(0, -2, 1f))
-                }
-                repeat(perRow - row.size) { addView(View(context), LinearLayout.LayoutParams(0, 1, 1f)) }
-            }, wrap(0))
-        }
-
-        sheetBody.addView(pill("Exit BikeScreen (hold)", Palette.RAISED, 16f, Palette.DIM) {
-            Toast.makeText(this, "Hold to exit", Toast.LENGTH_SHORT).show()
-        }.apply { setOnLongClickListener { exit(); true } }, wrap().apply { topMargin = dp(24) })
-        sheet.visibility = View.VISIBLE
     }
 
     private fun exit() {
@@ -394,51 +466,54 @@ class BikeActivity : Activity() {
 
     private fun render() {
         val s = BikeState
+        val projecting = openPkg != null && s.projection != null
+        val live = projecting && screen.streaming
 
-        linkView.text = if (s.connected) "● Connected" else "○ ${s.status}"
-        linkView.setTextColor(if (s.connected) Palette.GREEN else Palette.AMBER)
-        val main = s.mainBattery?.let { it.getOrElse(1) { "?" } + "%" + if (it.getOrNull(2) == "1") " ⚡" else "" } ?: "--"
-        batteryView.text = "Phone $main    Screen $bikeBattery"
-
-        // stage
-        home.visibility = if (openPkg == null) View.VISIBLE else View.GONE
-        // projected picture when available; the icon panel covers it until the first frame arrives
-        val projecting = openPkg != null && BikeState.projection != null
+        // which full-bleed layer shows
+        dashboard.visibility = if (openPkg == null) View.VISIBLE else View.GONE
         screen.view.visibility = if (projecting) View.VISIBLE else View.GONE
-        appStage.visibility = if (openPkg != null && !(projecting && screen.streaming)) View.VISIBLE else View.GONE
-        appStageNote.text = if (BikeState.projection == null) "Your phone isn't sharing its apps yet. On the main phone, tap the BikeScreen notification and choose Start." else screen.note
-        appStage.setBackgroundColor(Palette.BG)
+        appStage.visibility = if (openPkg != null && !live) View.VISIBLE else View.GONE
+        rail.visibility = if (openPkg != null) View.VISIBLE else View.GONE
+        appStageNote.text = if (s.projection == null)
+            "Your phone isn't sharing its apps yet.\nOn the main phone, tap the BikeScreen notification and choose Start."
+        else screen.note
 
+        // status row
+        linkDot.text = if (s.connected) "● Connected" else "○ ${s.status}"
+        linkDot.setTextColor(if (s.connected) Palette.GREEN else Palette.AMBER)
+        val mb = s.mainBattery
+        batteryPhone.text = "Phone " + (mb?.let { it.getOrElse(1) { "?" } + "%" + if (it.getOrNull(2) == "1") "⚡" else "" } ?: "--")
+        batteryBike.text = "Bike $bikeBattery"
+
+        // the road sign
         if (!s.connected) {
-            navCard.background = rounded(Palette.RAISED, 8)
+            navCard.background = keyBg(Palette.RAISED, 22)
             navArrow.visibility = View.GONE
-            navMain.setTextColor(Palette.TEXT)
-            navSub.setTextColor(Palette.DIM)
-            navMain.textSize = 36f
-            navMain.text = "Waiting for your phone"
-            navSub.text = "On your main phone, open BikeScreen and tap Connect next to “${s.name.ifEmpty { "this phone" }}”."
+            navDist.setTextColor(Palette.TEXT); navInstruction.setTextColor(Palette.DIM)
+            navDist.textSize = 30f
+            navDist.text = "Waiting for your phone"
+            navInstruction.text = "Open BikeScreen on your main phone and tap Connect."
         } else {
-            navCard.background = rounded(Palette.SIGN, 8)
-            navMain.setTextColor(Palette.INK)
-            navSub.setTextColor(0xCC121416.toInt())
+            navCard.background = keyBg(Palette.SIGN, 22)
+            navDist.setTextColor(Palette.INK); navInstruction.setTextColor(0xDD0C0E11.toInt())
             val nav = s.nav
             if (nav == null) {
                 navArrow.visibility = View.GONE
-                navMain.textSize = 40f
-                navMain.text = "No route"
-                navSub.text = "Tap to open Maps from your phone"
+                navDist.textSize = 34f
+                navDist.text = "Ready to ride"
+                navInstruction.text = "Tap to open Maps · or Apps below"
             } else {
                 val step = Maneuver.parse(nav.getOrElse(1) { "" }, nav.getOrElse(2) { "" })
                 navArrow.visibility = if (step.kind == Maneuver.Kind.NONE) View.GONE else View.VISIBLE
                 navArrow.kind = "turn_" + step.kind.name.lowercase()
                 if (step.distance.isNotEmpty()) {
-                    navMain.textSize = if (landscape) 54f else 64f
-                    navMain.text = step.distance
-                    navSub.text = step.instruction
+                    navDist.textSize = if (landscape) 60f else 70f
+                    navDist.text = step.distance
+                    navInstruction.text = step.instruction
                 } else {
-                    navMain.textSize = 34f
-                    navMain.text = step.instruction
-                    navSub.text = ""
+                    navDist.textSize = 32f
+                    navDist.text = step.instruction
+                    navInstruction.text = ""
                 }
             }
         }
@@ -447,20 +522,7 @@ class BikeActivity : Activity() {
         artist.text = s.media?.getOrNull(2)?.ifEmpty { null } ?: " "
         play.kind = if (s.media?.getOrNull(3) == "1") "pause" else "play"
 
-        // dock: pinned + recent apps from the main phone (max 3)
-        dockApps.removeAllViews()
-        s.catalog.dock().take(3).forEach { app ->
-            val tile = FrameLayout(this).apply {
-                background = pressable(if (app.pkg == openPkg) Palette.RAISED else Palette.CARD, 18)
-                setPadding(dp(10), dp(10), dp(10), dp(10))
-                addView(appIcon(app), FrameLayout.LayoutParams(-1, -1))
-                onTap { if (openPkg == app.pkg) goHome() else openApp(app.pkg) }
-            }
-            val lp = if (landscape) LinearLayout.LayoutParams(-1, 0, 1f) else LinearLayout.LayoutParams(0, -1, 1f)
-            dockApps.addView(tile, lp.apply { setMargins(dp(3), dp(3), dp(3), dp(3)) })
-        }
-
-        // call banner over everything except the app sheet
+        // call banner over everything except the launcher
         val call = s.call
         callBanner.visibility = if (call == null) View.GONE else View.VISIBLE
         if (call != null) {

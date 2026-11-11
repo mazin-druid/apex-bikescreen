@@ -155,6 +155,11 @@ internal class Icon(ctx: Context, kind: String) : View(ctx) {
                 val t = y - s + j * s * 1.1f
                 c.drawRoundRect(l, t, l + s * 0.9f, t + s * 0.9f, s / 5, s / 5, paint)
             }
+            "back" -> {
+                line.strokeWidth = s * 0.34f
+                path.moveTo(x + s * 0.55f, y - s); path.lineTo(x - s * 0.45f, y); path.lineTo(x + s * 0.55f, y + s)
+                c.drawPath(path, line); path.reset()
+            }
         }
         c.drawPath(path, paint)
     }
