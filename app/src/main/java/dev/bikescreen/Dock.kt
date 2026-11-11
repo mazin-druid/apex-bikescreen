@@ -188,6 +188,9 @@ class BikeActivity : Activity() {
             setBackgroundColor(Palette.BG)
             addView(screen.view, FrameLayout.LayoutParams(-1, -1))
             addView(appStage, FrameLayout.LayoutParams(-1, -1))
+            addView(railSpeed, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+                val m = dp(10); setMargins(m, m, m, m)
+            })
         }
         appArea = LinearLayout(this).apply {
             orientation = if (landscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
@@ -351,8 +354,13 @@ class BikeActivity : Activity() {
             val p = dp(8); setPadding(p, p, p, p)
             onTap { goHome() } // the live app's own key → back to dashboard
         }
-        railSpeed = text(15f, Palette.TEXT, bold = true, lines = 1).apply { gravity = Gravity.CENTER }
-        r.addView(railSpeed, LinearLayout.LayoutParams(-2, -2).apply { val m = dp(3); setMargins(m, m, m, m) })
+        // speed rides as a small badge over the app (see stageCell), so the rail keeps room for all six keys
+        railSpeed = text(16f, Palette.TEXT, bold = true, lines = 1).apply {
+            gravity = Gravity.CENTER
+            background = rounded(0xD9121519.toInt(), 14)
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+            elevation = dp(4).toFloat()
+        }
         // Home first and in the accent colour: one tap from any app back to the bike home screen
         r.addView(Icon(this, "home").apply {
             tint = Palette.INK
@@ -751,7 +759,7 @@ class BikeActivity : Activity() {
         val kmh = s.speed
         speedView.text = kmh?.let { "$it km/h" } ?: ""
         speedView.visibility = if (kmh == null) View.GONE else View.VISIBLE
-        railSpeed.text = kmh?.toString() ?: ""
+        railSpeed.text = kmh?.let { "$it km/h" } ?: ""
         railSpeed.visibility = if (kmh == null) View.GONE else View.VISIBLE
 
         // call banner over everything except the launcher
