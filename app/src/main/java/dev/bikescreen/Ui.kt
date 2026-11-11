@@ -250,8 +250,15 @@ class MainActivity : Activity() {
     private val saved by lazy { Saved(this) }
     private val handler = Handler(Looper.getMainLooper())
     private var refreshUi: (() -> Unit)? = null
+    private var onPicker = false
     private val refresher = object : Runnable {
         override fun run() { refreshUi?.invoke(); handler.postDelayed(this, 1000) }
+    }
+
+    /** Back on the main setup screen returns to the role picker, not out of the app. */
+    @Deprecated("Still called for apps without predictive back")
+    override fun onBackPressed() {
+        if (onPicker) moveTaskToBack(true) else showPicker()
     }
 
     private fun permissions(role: String) = buildList {
@@ -324,6 +331,7 @@ class MainActivity : Activity() {
 
     private fun showPicker() {
         refreshUi = null
+        onPicker = true
         fun choice(title: String, sub: String, accent: Int, role: String) = card().apply {
             gravity = Gravity.CENTER_VERTICAL
             background = pressable(Palette.CARD, 26)
@@ -342,6 +350,7 @@ class MainActivity : Activity() {
     }
 
     private fun showMain() {
+        onPicker = false
         val nm = getSystemService(NotificationManager::class.java)
         val pm = getSystemService(PowerManager::class.java)
         val listener = ComponentName(this, PhoneListener::class.java)
@@ -463,7 +472,8 @@ class MainActivity : Activity() {
 
             // Big, obvious: black this phone out for riding (keeps it awake so the bike keeps working).
             addView(pill("Turn screen off for riding", Palette.SIGN, 18f, Palette.INK) {
-                startActivity(Intent(this@MainActivity, RideBlankActivity::class.java))
+                runCatching { startActivity(Intent(this@MainActivity, RideBlankActivity::class.java)) }
+                    .onFailure { Toast.makeText(this@MainActivity, "Couldn't open: ${it.message}", Toast.LENGTH_LONG).show() }
             }, wrap().apply { topMargin = dp(4) })
             addView(text(13f, Palette.DIM, lines = 2).apply {
                 text = "Looks off, uses almost no power, and your apps keep running on the bike. Long-press it to wake this phone."
