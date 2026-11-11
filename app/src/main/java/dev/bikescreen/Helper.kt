@@ -185,6 +185,7 @@ private class Session(private val socket: Socket, private val token: String, pri
             val dm = shell.getSystemService(DisplayManager::class.java)
             display = dm.createVirtualDisplay("BikeScreen", width, height, dpi, surface, flags)
             displayId = display.display.displayId
+            showKeyboardHere(displayId)
 
             out.writeByte(0); out.writeInt(width); out.writeInt(height); out.flush()
 
@@ -286,6 +287,23 @@ private class Session(private val socket: Socket, private val token: String, pri
     }
 
     private fun run(vararg cmd: String) = ProjectionServer.sh(*cmd)
+
+    /**
+     * By default Android shows the keyboard on the phone's own screen, not on an extra display —
+     * so typing in a projected app had no keyboard on the bike. Ask the window manager to show the
+     * keyboard locally on our display (DISPLAY_IME_POLICY_LOCAL = 0). Hidden API, allowed for shell.
+     */
+    private fun showKeyboardHere(id: Int) {
+        runCatching {
+            val binder = Class.forName("android.os.ServiceManager")
+                .getMethod("getService", String::class.java).invoke(null, "window") as android.os.IBinder
+            val wm = Class.forName("android.view.IWindowManager\$Stub")
+                .getMethod("asInterface", android.os.IBinder::class.java).invoke(null, binder)
+            wm.javaClass.getMethod("setDisplayImePolicy", Int::class.javaPrimitiveType, Int::class.javaPrimitiveType)
+                .invoke(wm, id, 0)
+            Log.i(TAG, "keyboard policy LOCAL on display $id")
+        }.onFailure { Log.w(TAG, "couldn't set keyboard policy on display $id", it) }
+    }
 
     /** Is any real app task still on our hidden display? (from `am stack list`) */
     private fun hasTasks(): Boolean {
