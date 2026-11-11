@@ -68,6 +68,14 @@
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
         </service>
+        <!-- Shizuku mode: keep the phone awake with a black screen so touch works screen-off -->
+        <activity
+            android:name=".RideBlankActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
+
         <!-- Mirror mode (every phone): recording prompt, recording service, touch control -->
         <activity
             android:name=".MirrorActivity"

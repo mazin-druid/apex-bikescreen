@@ -347,7 +347,7 @@ class MainActivity : Activity() {
         }
 
         /** One line of the setup checklist: title, hint, and a "Fix" button while not done. */
-        class Step(title: String, hint: String, val done: () -> Boolean, val live: (() -> String)? = null, fix: () -> Unit) {
+        class Step(title: String, hint: String, val done: () -> Boolean, val live: (() -> String)? = null, val show: () -> Boolean = { true }, fix: () -> Unit) {
             val mark = text(18f, bold = true)
             val hintView = text(13f, Palette.DIM, lines = 3).apply { text = hint }
             val button = pill("Fix", Palette.RAISED, 15f, action = fix)
@@ -388,10 +388,12 @@ class MainActivity : Activity() {
                 val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
                 startActivity(i)
             },
+            // Touch control (Accessibility) is only used by Mirror mode; hidden in Shizuku mode.
             Step(
                 "Touch control",
                 "Lets you tap and swipe your phone's apps from the bike. Greyed out? App info → ⋮ → Allow restricted settings",
-                { TouchService.instance != null }
+                { TouchService.instance != null },
+                show = { !ProjectionHost.useShizuku(this) }
             ) {
                 Toast.makeText(this, "Open Installed apps → BikeScreen touch control → On", Toast.LENGTH_LONG).show()
                 startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
@@ -400,13 +402,18 @@ class MainActivity : Activity() {
                 ProjectionHost.running
             }, live = {
                 if (ProjectionHost.running) ProjectionHost.status
+                else if (ProjectionHost.useShizuku(this)) "Tap Fix to start (screen can be off while riding)."
                 else "Tap Fix, then Start, at the start of each ride."
             }) {
-                // Shizuku (screen can stay off) when this phone allows it; otherwise mirror, which works everywhere
-                if (ProjectionHost.useShizuku(this)) ProjectionHost.start()
-                else startActivity(Intent(this, MirrorActivity::class.java))
+                if (ProjectionHost.useShizuku(this)) {
+                    ProjectionHost.start()
+                    // keep the phone awake with the panel blacked out, so touch keeps working screen-"off"
+                    startActivity(Intent(this, RideBlankActivity::class.java))
+                } else {
+                    startActivity(Intent(this, MirrorActivity::class.java))
+                }
             },
-        )
+        ).filter { it.show() }
 
         val savedBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val nearbyBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
