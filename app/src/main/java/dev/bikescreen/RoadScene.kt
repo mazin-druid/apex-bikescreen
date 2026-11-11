@@ -74,6 +74,7 @@ internal class RoadScene(ctx: Context) : View(ctx) {
     private val box = RectF()
     private val bmpPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
     private var scroll = 0f
+    private var ride = 0f
     private var bend = 0f
     private var lean = 0f
     private var zoom = 1.05f
@@ -107,20 +108,26 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         val leanTarget = measuredLean?.coerceIn(-60f, 60f)
             ?: if (moving) dir * turnIn * MAX_LEAN else 0f // nobody leans at a standstill
         lean += (leanTarget - lean) * min(1f, dt * 2.2f)
-        val zoomTarget = 1.05f + speed * 0.30f + (abs(lean) / MAX_LEAN).coerceAtMost(1f) * 0.10f
+        // wide when slow, pushing right in on the bike as speed builds and as it leans
+        val zoomTarget = 1.0f + speed * 0.55f + (abs(lean) / MAX_LEAN).coerceAtMost(1f) * 0.45f
         zoom += (zoomTarget - zoom) * min(1f, dt * 1.4f) // a slow push, like a dolly
         scroll = (scroll + dt * speed * 3.2f) % 1f
+        if (moving) ride += dt // drives the suspension bob and engine shake; frozen when stopped
 
-        val horizon = h * 0.40f
-        val s = min(w * 0.0054f, h * 0.0040f) // rider scale: px per unit (rider is ~125 units tall)
+        val horizon = h * 0.36f
+        val s = min(w * 0.0034f, h * 0.0026f) // bike scale: small in a big world, so the camera has room to push in
         val bx = w / 2f
         val by = h - floor - 2 * d
-        val pivotY = by - 30 * s // low pivot: the bike stays in frame when the camera rolls
+        val pivotY = by - 55 * s // pivot on the bike: the push-in lands on it and it stays in frame on a roll
 
         c.drawColor(light.ground.c())
         c.save()
-        // the camera rolls with the bike (horizon tilts the other way) and pushes in on the rider
-        c.translate(bx, pivotY); c.rotate((-lean * ROLL).coerceIn(-MAX_ROLL, MAX_ROLL)); c.scale(zoom, zoom); c.translate(-bx, -pivotY)
+        // the camera rolls with the bike (horizon tilts the other way) and pushes in on the rider;
+        // leaning, it slides to the inside of the turn and drops low, onto the knee and the tarmac
+        val leanShare = (lean / MAX_LEAN).coerceIn(-1f, 1f)
+        val focusX = bx + leanShare * 45 * s
+        val focusY = pivotY + abs(leanShare) * 28 * s
+        c.translate(bx, pivotY); c.rotate((-lean * ROLL).coerceIn(-MAX_ROLL, MAX_ROLL)); c.scale(zoom, zoom); c.translate(-focusX, -focusY)
 
         drawSky(c, w, horizon)
         p.color = light.ground.c()
@@ -134,22 +141,31 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         // so the road still fills the frame when the camera rolls
         val slices = 28
         fun cx(t: Float) = w / 2f + bend * w * 0.42f * t * t
-        fun half(t: Float) = w * 0.46f * (1f - t * 0.93f)
+        fun half(t: Float) = w * 0.80f * (1f - t * 0.96f) // a wide road that runs off both edges up close
         fun y(t: Float) = h - (h - horizon) * (1f - (1f - t) * (1f - t))
-        for (i in -10 until slices) {
-            val t0 = i / slices.toFloat(); val t1 = (i + 1) / slices.toFloat()
+        /** A strip of road between depths [ta]..[tb], centred [at] (share of the half-width) and [wide] wide. */
+        fun strip(ta: Float, tb: Float, at: Float, wide: (Float) -> Float) {
+            val a = ta.coerceAtMost(1f); val b = tb.coerceAtMost(1f)
+            if (b <= a) return
             path.reset()
-            path.moveTo(cx(t0) - half(t0), y(t0)); path.lineTo(cx(t0) + half(t0), y(t0))
-            path.lineTo(cx(t1) + half(t1), y(t1)); path.lineTo(cx(t1) - half(t1), y(t1)); path.close()
-            p.color = (if (i % 2 == 0) light.roadA else light.roadB).c()
+            path.moveTo(cx(a) + at * half(a) - wide(a), y(a)); path.lineTo(cx(a) + at * half(a) + wide(a), y(a))
+            path.lineTo(cx(b) + at * half(b) + wide(b), y(b)); path.lineTo(cx(b) + at * half(b) - wide(b), y(b)); path.close()
             c.drawPath(path, p)
-            if ((((t0 + 10f) * 10f + scroll * 2f) % 1f) < 0.45f && t1 < 0.95f) { // centre dashes
-                p.color = 0xFFECEEF0.toInt()
-                val dw = kotlin.math.max(1.2f * d, half(t0) * 0.035f)
-                path.reset()
-                path.moveTo(cx(t0) - dw, y(t0)); path.lineTo(cx(t0) + dw, y(t0))
-                path.lineTo(cx(t1) + dw * 0.8f, y(t1)); path.lineTo(cx(t1) - dw * 0.8f, y(t1)); path.close()
-                c.drawPath(path, p)
+        }
+        p.color = light.roadA.c()
+        for (i in -10 until slices) strip(i / slices.toFloat(), (i + 1) / slices.toFloat(), 0f, ::half)
+        // everything painted on the road slides toward you continuously (never in slice-sized steps)
+        val phase = (scroll * 2f) % 1f
+        for (k in -4..10) {
+            val ta = (k - phase) / 10f
+            p.color = light.roadB.c()
+            strip(ta, ta + 0.05f, 0f, ::half) // tarmac bands
+            p.color = 0xFFECEEF0.toInt()
+            val dash = { t: Float -> kotlin.math.max(1f * d, half(t) * 0.022f) }
+            if (ta < 0.93f) {
+                strip(ta, ta + 0.045f, 0f, dash)      // centre line
+                strip(ta, ta + 0.045f, -0.5f, dash)   // lane lines
+                strip(ta, ta + 0.045f, 0.5f, dash)
             }
         }
         p.color = Palette.SIGN; p.strokeWidth = 3f * d; p.style = Paint.Style.STROKE
@@ -313,7 +329,7 @@ internal class RoadScene(ctx: Context) : View(ctx) {
                     c.drawCircle(armX, top, gr, p); p.shader = null
                     // pool of sodium light on the tarmac below
                     p.color = if (light == Daylight.NIGHT) 0x22FF9A3C else 0x14FF9A3C
-                    val pr = half(tt) * 0.55f
+                    val pr = ph * 0.22f // sized by the lamp, not the (now very wide) road
                     c.drawOval(armX - pr, y(tt) - pr * 0.18f, armX + pr, y(tt) + pr * 0.18f, p)
                 }
             }
@@ -354,8 +370,14 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         val rest = lean - (i - 3) * 15f
         val b = set.frames[i]
         val hgt = 132 * s; val wid = hgt * b.width / b.height
+        // riding, not parked: the suspension breathes, the engine buzzes, the bars weave a touch.
+        // all three scale with speed and are exactly zero at a standstill
+        val sp = if (speed >= 0.02f) speed else 0f
+        val bob = (sin(ride * 9.0) * (0.5 + sp * 1.2) + sin(ride * 23.0) * 0.25 * sp).toFloat() * s
+        val buzz = (sin(ride * 71.0) * 0.35 * sp).toFloat() * s
+        val weave = (sin(ride * 2.3) * 0.8 * sp).toFloat()
         c.save()
-        c.translate(bx, by); c.rotate(rest)
+        c.translate(bx + buzz, by - abs(bob)); c.rotate(rest + weave)
         box.set(-wid / 2, -hgt, wid / 2, 0f)
         c.drawBitmap(b, null, box, bmpPaint)
         if (light != Daylight.DAY) set.tailLights[i]?.let { (fx, fy) ->
