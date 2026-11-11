@@ -77,7 +77,7 @@ internal class RoadScene(ctx: Context) : View(ctx) {
     private var ride = 0f
     private var bend = 0f
     private var lean = 0f
-    private var zoom = 1.05f
+    private var cam = 0f
     private var last = 0L
     private var light = Daylight.DUSK
     private var lightAt = 0L
@@ -108,26 +108,44 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         val leanTarget = measuredLean?.coerceIn(-60f, 60f)
             ?: if (moving) dir * turnIn * MAX_LEAN else 0f // nobody leans at a standstill
         lean += (leanTarget - lean) * min(1f, dt * 2.2f)
-        // wide when slow, pushing right in on the bike as speed builds and as it leans
-        val zoomTarget = 1.0f + speed * 0.55f + (abs(lean) / MAX_LEAN).coerceAtMost(1f) * 0.12f
-        zoom += (zoomTarget - zoom) * min(1f, dt * 1.4f) // a slow push, like a dolly
+        // camera height: 0 = high and wide behind the bike, 1 = down just behind the helmet.
+        // it comes down as speed builds (fully down at 70% of this bike's gauge), slowly, like a crane
+        val camTarget = (speed / 0.7f).coerceIn(0f, 1f)
+        cam += (camTarget - cam) * min(1f, dt * 1.2f)
         scroll = (scroll + dt * speed * 3.2f) % 1f
         if (moving) ride += dt // drives the suspension bob and engine shake; frozen when stopped
 
         val horizon = h * 0.36f
         val s = min(w * 0.0034f, h * 0.0026f) // bike scale: small in a big world, so the camera has room to push in
-        val bx = w / 2f
         val by = h - floor - 2 * d
-        val pivotY = by - 55 * s // pivot on the bike: the push-in lands on it and it stays in frame on a roll
+        val leanShare = (lean / MAX_LEAN).coerceIn(-1f, 1f)
+
+        // The bike and the road get separate cameras so the horizon (the road ahead) never leaves:
+        // - coming down to the helmet, the bike grows and sinks until only helmet and shoulders show
+        //   at the bottom, with the road ahead over them;
+        // - leaning, we look over the inside shoulder: the bike slides to the outside of the frame
+        //   and the road pans so the corner opens up on the inside.
+        val k = 1f + cam * 1.1f                                  // bike size
+        val bikeH = SPRITE_UNITS * s * k
+        val helmetTop = (by - SPRITE_UNITS * s) + (h * 0.60f - (by - SPRITE_UNITS * s)) * cam
+        val contactY = helmetTop + bikeH
+        val roll = (-lean * ROLL).coerceIn(-MAX_ROLL, MAX_ROLL)
+        // lean right → the rider's body sits on the left and the corner opens on the right. A leaning
+        // bike's body is well to the side of its tyre, so place the tyre such that the BODY lands there
+        val bodyX = w / 2f - leanShare * w * 0.20f
+        val bx = bodyX - sin(Math.toRadians((lean + roll).toDouble())).toFloat() * bikeH * 0.5f
+        // roll about the middle of the part of the bike that's on screen, so the bike stays where
+        // it's put instead of swinging across the frame
+        val pivotY = helmetTop + (min(contactY, h) - helmetTop) / 2f
 
         c.drawColor(light.ground.c())
         c.save()
-        // the camera rolls with the bike (horizon tilts the other way) and pushes in on the rider;
-        // leaning, it pans toward the inside and lifts a little, so you still see the turn ahead
-        val leanShare = (lean / MAX_LEAN).coerceIn(-1f, 1f)
-        val focusX = bx + leanShare * 40 * s
-        val focusY = pivotY + abs(leanShare) * 14 * s // and lifts the bike a touch, clear of the gauge
-        c.translate(bx, pivotY); c.rotate((-lean * ROLL).coerceIn(-MAX_ROLL, MAX_ROLL)); c.scale(zoom, zoom); c.translate(-focusX, -focusY)
+        // the road rolls about the rider (horizon tilts against the lean), pans toward the corner,
+        // and pushes toward the vanishing point a little with speed
+        c.translate(bodyX, pivotY); c.rotate(roll); c.translate(-bodyX, -pivotY)
+        c.translate(-leanShare * w * 0.10f, 0f)
+        val push = 1f + cam * 0.12f
+        c.scale(push, push, w / 2f, horizon)
 
         drawSky(c, w, horizon)
         p.color = light.ground.c()
@@ -197,12 +215,15 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         }
 
         drawSpeedLines(c, w, h, cx(1f), horizon, now)
+        c.restore()
 
-        // the bike: ground shadow stays flat, everything else leans
+        // the bike, on the same roll as the road so it sits on it; ground shadow stays flat
+        val sk = s * k
+        c.save()
+        c.translate(bodyX, pivotY); c.rotate(roll); c.translate(-bodyX, -pivotY)
         p.color = if (light == Daylight.DAY) 0x88000000.toInt() else 0x66000000
-        c.drawOval(bx - 30 * s + lean * 0.6f * s, by - 3 * s, bx + 30 * s + lean * 0.6f * s, by + 4 * s, p)
-        drawBike(c, bx, by, s)
-
+        c.drawOval(bx - 30 * sk + lean * 0.6f * sk, contactY - 3 * sk, bx + 30 * sk + lean * 0.6f * sk, contactY + 4 * sk, p)
+        drawBike(c, bx, contactY, sk)
         c.restore()
         postInvalidateDelayed(1000L / FPS) // anime cadence: 24 drawings a second
     }
@@ -379,7 +400,7 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         // riding cycle: one painted frame per tick at 24 fps while moving; the first frame when stopped
         fun cyc(k: Int) = set.frames[k].let { it[if (speed >= 0.02f) (ride * FPS).toInt() % it.size else 0] }
         val b = cyc(i0)
-        val hgt = 132 * s; val wid = hgt * b.width / b.height
+        val hgt = SPRITE_UNITS * s; val wid = hgt * b.width / b.height
         // riding, not parked: the suspension breathes, the engine buzzes, the bars weave a touch.
         // all three scale with speed and are exactly zero at a standstill
         val sp = if (speed >= 0.02f) speed else 0f
@@ -452,5 +473,7 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         const val ROLL = 0.45f
         /** Never tilt the horizon past this, whatever the lean. */
         const val MAX_ROLL = 18f
+        /** Painted bike height in scene units (times the scene scale = pixels). */
+        const val SPRITE_UNITS = 132f
     }
 }
