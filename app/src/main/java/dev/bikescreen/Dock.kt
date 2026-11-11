@@ -229,18 +229,25 @@ class BikeActivity : Activity() {
         linkDot = text(14f, Palette.DIM, bold = true)
         batteryPhone = batteryPill("Phone")
         batteryBike = batteryPill("Bike")
+        // Slim top row: time, link, two batteries. Speed and the phone-screen toggle live elsewhere
+        // (the row used to overflow in portrait and push the moon off the screen).
         val status = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(4))
+            setPadding(dp(16), dp(10), dp(16), dp(4))
             addView(clock, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(14) })
             addView(linkDot, LinearLayout.LayoutParams(0, -2, 1f))
-            speedView = text(20f, Palette.TEXT, bold = true, lines = 1)
-            addView(speedView, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(12) })
             addView(batteryPhone, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
             addView(batteryBike, LinearLayout.LayoutParams(-2, -2))
-            // phone screen on/off, right from the home screen
-            homeMoon = roundButton("moon", 36) { togglePhoneScreen() }
-            addView(homeMoon, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginStart = dp(10) })
+        }
+        // The speed: an instrument, so it's the biggest number on the screen after the turn distance.
+        speedView = text(if (landscape) 46f else 26f, Palette.TEXT, bold = true, lines = 1).apply {
+            includeFontPadding = false
+            letterSpacing = -0.02f
+            if (!landscape) {
+                background = rounded(0xE6121519.toInt(), 16)
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                elevation = dp(4).toFloat()
+            }
         }
 
         navArrow = Icon(this, "turn_straight").apply { tint = Palette.INK }
@@ -267,33 +274,72 @@ class BikeActivity : Activity() {
         song = text(19f, Palette.TEXT, bold = true, lines = 1)
         artist = text(14f, Palette.DIM, lines = 1)
         play = Icon(this, "play")
-        val nowPlaying = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = keyBg(Palette.CARD, 22)
-            setPadding(dp(18), dp(8), dp(10), dp(8))
-            addView(LinearLayout(context).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(song); addView(artist)
-                onTap { BikeState.media?.getOrNull(4)?.takeIf { it.isNotEmpty() }?.let { openApp(it) } }
-            }, LinearLayout.LayoutParams(0, -2, 1f))
+        // one accent only: yellow belongs to the turn sign, so the play key stays neutral
+        play.apply { background = keyBg(Palette.RAISED, 30); tint = Palette.TEXT; setPadding(dp(15), dp(15), dp(15), dp(15)); onTap { send("PLAY") } }
+        val titleBlock = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(song); addView(artist)
+            onTap { BikeState.media?.getOrNull(4)?.takeIf { it.isNotEmpty() }?.let { openApp(it) } }
+        }
+        val controls = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
             addView(roundButton("prev", 48, Palette.RAISED) { send("PREV") },
-                LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(6) })
-            // one accent only: yellow belongs to the turn sign, so the play key stays neutral
-            play.apply { background = keyBg(Palette.RAISED, 30); tint = Palette.TEXT; setPadding(dp(15), dp(15), dp(15), dp(15)); onTap { send("PLAY") } }
-            addView(play, LinearLayout.LayoutParams(dp(60), dp(60)).apply { marginEnd = dp(6) })
+                LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(10) })
+            addView(play, LinearLayout.LayoutParams(dp(60), dp(60)).apply { marginEnd = dp(10) })
             addView(roundButton("next", 48, Palette.RAISED) { send("NEXT") }, LinearLayout.LayoutParams(dp(48), dp(48)))
         }
+        // Landscape's narrow right column: song on top, buttons underneath. Portrait: one row.
+        val nowPlaying = LinearLayout(this).apply {
+            orientation = if (landscape) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = keyBg(Palette.CARD, 22)
+            if (landscape) {
+                setPadding(dp(18), dp(12), dp(18), dp(12))
+                addView(titleBlock, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+                addView(controls, LinearLayout.LayoutParams(-1, -2))
+            } else {
+                setPadding(dp(18), dp(8), dp(10), dp(8))
+                addView(titleBlock, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(controls, LinearLayout.LayoutParams(-2, -2))
+            }
+        }
+        val mediaHeight = if (landscape) dp(122) else dp(76)
 
-        // Pinned apps for one-tap launching, filled in render(); last tile opens the full launcher.
-        pinnedStrip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
+        // Pinned apps + All apps + Phone screen, laid out in rows by fillPinned().
+        pinnedStrip = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(4), dp(12), dp(12))
-            addView(buildTopCell(), LinearLayout.LayoutParams(-1, 0, 1f).apply { bottomMargin = dp(10) })
-            addView(nowPlaying, LinearLayout.LayoutParams(-1, dp(76)).apply { bottomMargin = dp(10) })
-            addView(pinnedStrip, LinearLayout.LayoutParams(-1, dp(92)))
+        val hero = buildTopCell() // the live map or the road sign — the thing you ride by
+        val body = if (landscape) {
+            // Two columns: the hero gets full height on the left; glanceable things on the right.
+            val unit = text(17f, Palette.DIM, bold = true).apply { text = "km/h" }
+            LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(dp(12), dp(2), dp(12), dp(12))
+                addView(hero, LinearLayout.LayoutParams(0, -1, 1.7f).apply { rightMargin = dp(12) })
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(LinearLayout(context).apply {
+                        gravity = Gravity.BOTTOM
+                        setPadding(dp(6), 0, 0, 0)
+                        addView(speedView)
+                        addView(unit, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8); bottomMargin = dp(9) })
+                    }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+                    addView(nowPlaying, LinearLayout.LayoutParams(-1, mediaHeight).apply { bottomMargin = dp(10) })
+                    addView(pinnedStrip, LinearLayout.LayoutParams(-1, 0, 1f))
+                }, LinearLayout.LayoutParams(0, -1, 1f))
+            }
+        } else {
+            // Portrait: the hero takes all the height it can; speed rides on it as a badge.
+            hero.addView(speedView, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
+                val m = dp(12); setMargins(m, m, m, m)
+            })
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(2), dp(12), dp(12))
+                addView(hero, LinearLayout.LayoutParams(-1, 0, 1f).apply { bottomMargin = dp(10) })
+                addView(nowPlaying, LinearLayout.LayoutParams(-1, mediaHeight).apply { bottomMargin = dp(10) })
+                addView(pinnedStrip, LinearLayout.LayoutParams(-1, dp(92)))
+            }
         }
 
         return LinearLayout(this).apply {
@@ -630,35 +676,40 @@ class BikeActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
                 background = pressable(Color.TRANSPARENT, 18)
-                setPadding(dp(4), dp(8), dp(4), dp(8))
+                if (landscape) setPadding(dp(4), dp(4), dp(4), dp(4)) else setPadding(dp(4), dp(8), dp(4), dp(8))
                 addView(FrameLayout(context).apply {
                     background = keyBg(Palette.RAISED, 18)
                     addView(content, FrameLayout.LayoutParams(-1, -1).apply { val p = dp(9); setMargins(p, p, p, p) })
                 }, LinearLayout.LayoutParams(dp(50), dp(50)))
-                addView(text(12f, Palette.DIM, lines = 1).apply { text = label; gravity = Gravity.CENTER },
+                // landscape: icons only (the right column is short); portrait keeps the labels
+                if (!landscape) addView(text(12f, Palette.DIM, lines = 1).apply { text = label; gravity = Gravity.CENTER },
                     LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
+                contentDescription = label
                 onTap(tap)
                 hold?.let { setOnLongClickListener { performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); it(); true } }
             }
 
-        val pins = BikeState.catalog.pins.mapNotNull { BikeState.catalog.apps[it] }.take(if (landscape) 9 else 4)
+        // Portrait: one row of 5 (3 pins + All apps + Phone screen). Landscape: rows of 3.
+        val columns = if (landscape) 3 else 5
+        val pins = BikeState.catalog.pins.mapNotNull { BikeState.catalog.apps[it] }.take(if (landscape) 7 else 3)
+        val cells = ArrayList<View>()
         pins.forEach { app ->
-            pinnedStrip.addView(
-                cell(appIcon(app), app.label, { openApp(app.pkg) }, {
-                    BikeState.catalog.togglePin(app.pkg); AppStore.savePrefs(); fillPinned()
-                }),
-                LinearLayout.LayoutParams(0, -1, 1f)
-            )
+            cells += cell(appIcon(app), app.label, { openApp(app.pkg) }, {
+                BikeState.catalog.togglePin(app.pkg); AppStore.savePrefs(); fillPinned()
+            })
         }
-        // the "All apps" tile is always last
-        pinnedStrip.addView(
-            cell(Icon(this, "grid").apply { tint = Palette.TEXT }, "All apps", { openLauncher() }),
-            LinearLayout.LayoutParams(0, -1, 1f)
-        )
-        // fill remaining slots so tiles don't stretch when there are few
-        val slots = (if (landscape) 10 else 5)
-        repeat((slots - pins.size - 1).coerceAtLeast(0)) {
-            pinnedStrip.addView(View(this), LinearLayout.LayoutParams(0, -1, 1f))
+        cells += cell(Icon(this, "grid").apply { tint = Palette.TEXT }, "All apps", { openLauncher() })
+        // phone screen on/off lives here now, so it's never pushed off a crowded top row
+        val moon = Icon(this, "moon").apply { tint = if (BikeState.phoneDark) Palette.SIGN else Palette.TEXT }
+        homeMoon = moon
+        cells += cell(moon, "Phone screen", { togglePhoneScreen() })
+
+        cells.chunked(columns).forEach { rowCells ->
+            pinnedStrip.addView(LinearLayout(this).apply {
+                rowCells.forEach { addView(it, LinearLayout.LayoutParams(0, -2, 1f)) }
+                // keep tiles the same width in a short last row
+                repeat(columns - rowCells.size) { addView(View(context), LinearLayout.LayoutParams(0, 1, 1f)) }
+            }, LinearLayout.LayoutParams(-1, -2))
         }
     }
 
@@ -757,8 +808,9 @@ class BikeActivity : Activity() {
 
         // riding speed (from the main phone's GPS); blank until we have a fix
         val kmh = s.speed
-        speedView.text = kmh?.let { "$it km/h" } ?: ""
-        speedView.visibility = if (kmh == null) View.GONE else View.VISIBLE
+        speedView.text = when { kmh == null && landscape -> "0"; kmh == null -> ""; landscape -> "$kmh"; else -> "$kmh km/h" }
+        speedView.setTextColor(if (kmh == null) Palette.DIM else Palette.TEXT) // dim 0 until GPS has a fix
+        speedView.visibility = if (kmh == null && !landscape) View.GONE else View.VISIBLE
         railSpeed.text = kmh?.let { "$it km/h" } ?: ""
         railSpeed.visibility = if (kmh == null) View.GONE else View.VISIBLE
 
