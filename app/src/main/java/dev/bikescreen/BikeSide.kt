@@ -123,7 +123,15 @@ class BikeLinkService : Service() {
 
     private val callback = object : BluetoothGattServerCallback() {
         override fun onServiceAdded(status: Int, service: BluetoothGattService) {
-            handler.post { startAdvertising() }
+            handler.post {
+                // A link left over from before this app (re)started has no subscription on our new
+                // server, so the main phone would think it is connected while we wait forever.
+                // Drop it; the main phone sees the disconnect and reconnects cleanly.
+                runCatching {
+                    bt.getConnectedDevices(BluetoothProfile.GATT_SERVER).forEach { server?.cancelConnection(it) }
+                }
+                startAdvertising()
+            }
         }
 
         override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
