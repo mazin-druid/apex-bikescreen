@@ -356,10 +356,30 @@ class BikeActivity : Activity() {
         }
         val controls = LinearLayout(this).apply {
             gravity = Gravity.CENTER
-            addView(roundButton("prev", 48, Palette.RAISED) { send("PREV") },
-                LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(10) })
-            addView(play, LinearLayout.LayoutParams(dp(60), dp(60)).apply { marginEnd = dp(10) })
-            addView(roundButton("next", 48, Palette.RAISED) { send("NEXT") }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(roundButton("prev", 44, Palette.RAISED) { send("PREV") },
+                LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(8) })
+            addView(play, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(8) })
+            addView(roundButton("next", 44, Palette.RAISED) { send("NEXT") }, LinearLayout.LayoutParams(dp(44), dp(44)))
+        }
+        // Volume as one rocker, like the switch on a handlebar: + over − in portrait, − | + lying down
+        // in landscape. Each half is a full 44 dp glove target.
+        val volume = LinearLayout(this).apply {
+            orientation = if (landscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            background = keyBg(Palette.RAISED, 22)
+            fun half(kind: String, cmd: String, label: String) = Icon(context, kind).apply {
+                tint = Palette.TEXT
+                val p = dp(13); setPadding(p, p, p, p)
+                background = pressable(Color.TRANSPARENT, 22)
+                contentDescription = label
+                onTap { send(cmd) }
+            }
+            fun seam() = View(context).apply { setBackgroundColor(0x22FFFFFF) }
+            val first = if (landscape) half("minus", "VDN", "Volume down") else half("plus", "VUP", "Volume up")
+            val second = if (landscape) half("plus", "VUP", "Volume up") else half("minus", "VDN", "Volume down")
+            addView(first, LinearLayout.LayoutParams(dp(44), dp(44)))
+            addView(seam(), if (landscape) LinearLayout.LayoutParams(dp(1), dp(24)).apply { gravity = Gravity.CENTER_VERTICAL }
+                else LinearLayout.LayoutParams(dp(24), dp(1)).apply { gravity = Gravity.CENTER_HORIZONTAL })
+            addView(second, LinearLayout.LayoutParams(dp(44), dp(44)))
         }
         // Landscape's narrow right column: song on top, buttons underneath. Portrait: one row.
         val nowPlaying = LinearLayout(this).apply {
@@ -367,16 +387,22 @@ class BikeActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             background = keyBg(Palette.CARD, 22)
             if (landscape) {
-                setPadding(dp(18), dp(12), dp(18), dp(12))
+                setPadding(dp(16), dp(12), dp(16), dp(12))
                 addView(titleBlock, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-                addView(controls, LinearLayout.LayoutParams(-1, -2))
+                addView(LinearLayout(context).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    addView(controls, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(volume, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+                }, LinearLayout.LayoutParams(-1, -2))
             } else {
-                setPadding(dp(18), dp(8), dp(10), dp(8))
-                addView(titleBlock, LinearLayout.LayoutParams(0, -2, 1f))
+                setPadding(dp(16), dp(6), dp(8), dp(6))
+                addView(titleBlock, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
                 addView(controls, LinearLayout.LayoutParams(-2, -2))
+                addView(volume, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
             }
         }
-        val mediaHeight = if (landscape) dp(122) else dp(76)
+        // landscape: as tall as its content (title + key row); portrait: fits the + / − rocker
+        val mediaHeight = if (landscape) -2 else dp(101)
 
         // Pinned apps + All apps + Phone screen, laid out in rows by fillPinned().
         pinnedStrip = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -545,15 +571,8 @@ class BikeActivity : Activity() {
                 setOnLongClickListener { exit(); true }
             }, LinearLayout.LayoutParams(-2, -2))
         }
-        val hint = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(22), 0, dp(20), dp(8))
-            addView(text(13f, Palette.DIM, lines = 1).apply { text = "Tap to open · hold to pin" }, LinearLayout.LayoutParams(0, -2, 1f))
-            // lean angle: park upright and still, tap Level (hidden while riding)
-            levelPill = pill("Level lean", Palette.CARD, 14f, Palette.DIM) { levelLean() }.apply {
-                setPadding(dp(16), dp(8), dp(16), dp(8))
-            }
-            addView(levelPill, LinearLayout.LayoutParams(-2, -2))
+        val hint = text(13f, Palette.DIM, lines = 1).apply {
+            text = "Tap to open · hold to pin"; setPadding(dp(22), 0, dp(20), dp(8))
         }
         val scroll = ScrollView(this).apply {
             isFillViewport = true
@@ -736,7 +755,7 @@ class BikeActivity : Activity() {
                 }
                 updateRideUi()
             }
-            levelPill?.visibility = if (rideStats.moving) View.GONE else View.VISIBLE
+            levelPill?.visibility = if (rideStats.moving || mapMode) View.GONE else View.VISIBLE
             main.postDelayed(this, 1000)
         }
     }
@@ -840,6 +859,13 @@ class BikeActivity : Activity() {
             })
             addView(mapToggle, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
                 val m = dp(10); setMargins(m, m, m, m)
+            })
+            // lean angle: park upright and still, tap Level (only while stopped)
+            levelPill = pill("Level lean", 0xCC121519.toInt(), 13f, Palette.TEXT) { levelLean() }.apply {
+                setPadding(dp(14), dp(7), dp(14), dp(7))
+            }
+            addView(levelPill, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { // opposite the gauge
+                val m = dp(12); setMargins(m, m, m, m)
             })
             stopCard = buildStopCard()
             addView(stopCard, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
@@ -1044,8 +1070,9 @@ class BikeActivity : Activity() {
             navDist.text = "Waiting for your phone"
             navInstruction.text = "Open BikeScreen on your main phone and tap Connect."
         } else {
-            // the road scene is the backdrop; text sits in its sky in bold white with hard shadows
-            navCard.background = null
+            // the road scene is the backdrop; text sits in its sky over a soft shade so it always reads
+            navCard.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0xB3000000.toInt(), 0x66000000, 0x00000000, 0x00000000))
             roadScene.visibility = View.VISIBLE
             navDist.setTextColor(Palette.TEXT); navInstruction.setTextColor(0xE6ECEEF0.toInt())
             navArrow.tint = Palette.TEXT

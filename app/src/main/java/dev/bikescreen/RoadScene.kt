@@ -109,7 +109,7 @@ internal class RoadScene(ctx: Context) : View(ctx) {
             ?: if (moving) dir * turnIn * MAX_LEAN else 0f // nobody leans at a standstill
         lean += (leanTarget - lean) * min(1f, dt * 2.2f)
         // wide when slow, pushing right in on the bike as speed builds and as it leans
-        val zoomTarget = 1.0f + speed * 0.55f + (abs(lean) / MAX_LEAN).coerceAtMost(1f) * 0.45f
+        val zoomTarget = 1.0f + speed * 0.55f + (abs(lean) / MAX_LEAN).coerceAtMost(1f) * 0.12f
         zoom += (zoomTarget - zoom) * min(1f, dt * 1.4f) // a slow push, like a dolly
         scroll = (scroll + dt * speed * 3.2f) % 1f
         if (moving) ride += dt // drives the suspension bob and engine shake; frozen when stopped
@@ -123,10 +123,10 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         c.drawColor(light.ground.c())
         c.save()
         // the camera rolls with the bike (horizon tilts the other way) and pushes in on the rider;
-        // leaning, it slides to the inside of the turn and drops low, onto the knee and the tarmac
+        // leaning, it pans toward the inside and lifts a little, so you still see the turn ahead
         val leanShare = (lean / MAX_LEAN).coerceIn(-1f, 1f)
-        val focusX = bx + leanShare * 45 * s
-        val focusY = pivotY + abs(leanShare) * 28 * s
+        val focusX = bx + leanShare * 40 * s
+        val focusY = pivotY + abs(leanShare) * 14 * s // and lifts the bike a touch, clear of the gauge
         c.translate(bx, pivotY); c.rotate((-lean * ROLL).coerceIn(-MAX_ROLL, MAX_ROLL)); c.scale(zoom, zoom); c.translate(-focusX, -focusY)
 
         drawSky(c, w, horizon)
@@ -204,7 +204,7 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         drawBike(c, bx, by, s)
 
         c.restore()
-        postInvalidateOnAnimation()
+        postInvalidateDelayed(1000L / FPS) // anime cadence: 24 drawings a second
     }
 
     // ---------------------------------------------------------------- sky
@@ -366,9 +366,19 @@ internal class RoadScene(ctx: Context) : View(ctx) {
      */
     private fun drawBike(c: Canvas, bx: Float, by: Float, s: Float) {
         val set = sprites(context)
-        val i = Math.round((lean + 45f) / 15f).coerceIn(0, set.frames.size - 1)
-        val rest = lean - (i - 3) * 15f
-        val b = set.frames[i]
+        val n = set.frames.size
+        val step = 90f / (n - 1) // frames span 45° left .. 45° right, evenly
+        val f = ((lean + 45f) / step).coerceIn(0f, n - 1f)
+        val i0 = f.toInt().coerceAtMost(n - 2); val t = f - i0
+        // across the middle of each gap, dissolve into the next painted frame instead of popping
+        val mix = ((t - 0.3f) / 0.4f).coerceIn(0f, 1f).let { it * it * (3 - 2 * it) }
+        // fixed order (i0 under, i0+1 over) so the fade is continuous: the top frame fades in, then
+        // the one underneath fades out; the bike stays solid throughout
+        val underAlpha = if (mix < 0.5f) 1f else (1f - mix) * 2f
+        val front = if (mix < 0.5f) i0 else i0 + 1 // whose tail light glows
+        // riding cycle: one painted frame per tick at 24 fps while moving; the first frame when stopped
+        fun cyc(k: Int) = set.frames[k].let { it[if (speed >= 0.02f) (ride * FPS).toInt() % it.size else 0] }
+        val b = cyc(i0)
         val hgt = 132 * s; val wid = hgt * b.width / b.height
         // riding, not parked: the suspension breathes, the engine buzzes, the bars weave a touch.
         // all three scale with speed and are exactly zero at a standstill
@@ -377,10 +387,19 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         val buzz = (sin(ride * 71.0) * 0.35 * sp).toFloat() * s
         val weave = (sin(ride * 2.3) * 0.8 * sp).toFloat()
         c.save()
-        c.translate(bx + buzz, by - abs(bob)); c.rotate(rest + weave)
+        c.translate(bx + buzz, by - abs(bob)); c.rotate(weave)
         box.set(-wid / 2, -hgt, wid / 2, 0f)
-        c.drawBitmap(b, null, box, bmpPaint)
-        if (light != Daylight.DAY) set.tailLights[i]?.let { (fx, fy) ->
+        // each frame is tilted by whatever its painted lean is short of the real lean
+        fun frame(k: Int, alpha: Int) {
+            c.save(); c.rotate(lean - (k * step - 45f))
+            bmpPaint.alpha = alpha; c.drawBitmap(cyc(k), null, box, bmpPaint)
+            c.restore()
+        }
+        if (underAlpha > 0.02f) frame(i0, (underAlpha * 255).toInt())
+        if (mix > 0.02f) frame(i0 + 1, (mix * 255).toInt())
+        bmpPaint.alpha = 255
+        c.rotate(lean - (front * step - 45f))
+        if (light != Daylight.DAY) set.tailLights[front]?.let { (fx, fy) ->
             val x = box.left + fx * wid; val y = box.top + fy * hgt; val r = 30 * s
             p.shader = RadialGradient(x, y, r, 0x88FF2B3A.toInt(), 0x00FF2B3A, CLAMP)
             c.drawCircle(x, y, r, p); p.shader = null
@@ -388,17 +407,29 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         c.restore()
     }
 
-    private class Sprites(val frames: List<Bitmap>, val tailLights: List<Pair<Float, Float>?>)
+    /**
+     * Painted frames as [lean][cycle]: lean columns run 45° left → 45° right, and each lean has a
+     * riding cycle (wheel turning, suspension, fabric) played at [FPS] while moving.
+     */
+    private class Sprites(val frames: List<List<Bitmap>>, val tailLights: List<Pair<Float, Float>?>)
 
     companion object {
+        /** Anime cadence: the whole scene (rider and backdrop) draws at this rate. */
+        const val FPS = 24
         private var cached: Sprites? = null
 
-        /** Loaded once per process: 7 frames of ~1 MB each. */
+        /**
+         * Loaded once per process. Files are drawable-nodpi/bike_sport_<lean>_<cycle>.png, as made by
+         * tools/cut-bike-sprites.ps1; any number of leans and cycle frames is picked up.
+         */
+        @android.annotation.SuppressLint("DiscouragedApi") // names are discovered, not known at build time
         private fun sprites(ctx: Context): Sprites = cached ?: run {
-            val ids = intArrayOf(R.drawable.bike_sport_0, R.drawable.bike_sport_1, R.drawable.bike_sport_2,
-                R.drawable.bike_sport_3, R.drawable.bike_sport_4, R.drawable.bike_sport_5, R.drawable.bike_sport_6)
-            val frames = ids.map { BitmapFactory.decodeResource(ctx.resources, it) }
-            Sprites(frames, frames.map(::tailLight)).also { cached = it }
+            fun id(lean: Int, cyc: Int) = ctx.resources.getIdentifier("bike_sport_${lean}_$cyc", "drawable", ctx.packageName)
+            val frames = generateSequence(0) { it + 1 }.takeWhile { id(it, 0) != 0 }.map { lean ->
+                generateSequence(0) { it + 1 }.takeWhile { id(lean, it) != 0 }
+                    .map { BitmapFactory.decodeResource(ctx.resources, id(lean, it)) }.toList()
+            }.toList()
+            Sprites(frames, frames.map { tailLight(it[0]) }).also { cached = it }
         }
 
         /** Centre of the bright red tail light, as a 0..1 position in the frame; null if none. */
