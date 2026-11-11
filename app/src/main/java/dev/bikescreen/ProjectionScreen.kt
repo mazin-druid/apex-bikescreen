@@ -44,7 +44,16 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
     private var video: Pair<Int, Int>? = null // size the phone actually sends
     private var surfaceReady = false
     private var session: Session? = null
-    private var pendingApp: String? = null
+    private var wantPkg: String? = null // the app the rider wants projected; survives drops so we can reconnect
+
+    /** Keeps trying to (re)connect every 2 s while an app is meant to be showing. */
+    private val retry = object : Runnable {
+        override fun run() {
+            if (wantPkg == null) return
+            if (session == null) connectIfReady()
+            view.postDelayed(this, 2000)
+        }
+    }
 
     init {
         surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
@@ -74,15 +83,27 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
     }
 
     fun open(pkg: String) {
+        wantPkg = pkg
         val s = session
-        if (s != null && streaming) s.send("OPEN $pkg") else {
-            pendingApp = pkg
-            connectIfReady()
-        }
+        if (s != null && streaming) s.send("OPEN $pkg") else connectIfReady()
+        view.removeCallbacks(retry)
+        view.post(retry) // start the keep-trying loop
     }
 
     fun back() = session?.send("KEY 4")
 
+    /** Turn the main phone's screen off (true) or on (false) — Shizuku mode only. */
+    fun mainScreenOff(off: Boolean) = session?.send("SCREEN " + if (off) "0" else "1")
+
+    /** Rider went back to the dashboard: stop projecting and stop reconnecting. */
+    fun leave() {
+        wantPkg = null
+        view.removeCallbacks(retry)
+        session?.send("SCREEN 1") // make sure the phone screen comes back
+        stop()
+    }
+
+    /** Tear down the current connection but keep wanting the app (so retry reconnects). */
     fun stop() {
         session?.close()
         session = null
@@ -91,13 +112,13 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
     }
 
     private fun connectIfReady() {
-        if (session != null || !surfaceReady) return
-        val info = BikeState.projection
-            ?: return say("Your phone isn't sharing its apps yet. On the main phone, tap the BikeScreen notification and choose Start.")
+        if (session != null || !surfaceReady || wantPkg == null) return
+        val info = BikeState.projection ?: run {
+            say("Waiting for your phone to share its apps…")
+            return
+        }
         val (w, h) = box ?: return
-        val first = pendingApp
-        pendingApp = null
-        session = Session(info, w, h, surfaceView.holder.surface, first).also { it.start() }
+        session = Session(info, w, h, surfaceView.holder.surface, wantPkg).also { it.start() }
         say("Connecting to your phone…")
     }
 
@@ -151,7 +172,7 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
         override fun run() {
             val s = info.hosts.firstNotNullOfOrNull { host ->
                 runCatching { Socket().apply { connect(InetSocketAddress(host, info.port), 3000); tcpNoDelay = true } }.getOrNull()
-            } ?: return post(false, "Can't reach your phone over the bike Wi-Fi yet. Keep both phones close; the first time, tap Connect on your phone's prompt.")
+            } ?: return post(false, "Can't reach your phone over the bike Wi-Fi yet. Reconnecting… keep both phones close.")
             socket = s
             var codec: MediaCodec? = null
             try {
@@ -202,7 +223,7 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
                 runCatching { codec?.stop() }
                 runCatching { codec?.release() }
                 runCatching { s.close() }
-                post(false, "Lost the picture from your phone. Tap the app again to reconnect.")
+                post(false, "Reconnecting to your phone…")
             }
         }
 

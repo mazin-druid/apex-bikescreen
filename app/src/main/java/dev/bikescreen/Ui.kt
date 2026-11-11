@@ -160,6 +160,12 @@ internal class Icon(ctx: Context, kind: String) : View(ctx) {
                 path.moveTo(x + s * 0.55f, y - s); path.lineTo(x - s * 0.45f, y); path.lineTo(x + s * 0.55f, y + s)
                 c.drawPath(path, line); path.reset()
             }
+            "moon" -> { // screen off
+                val full = Path().apply { addCircle(x, y, s, Path.Direction.CW) }
+                val bite = Path().apply { addCircle(x + s * 0.5f, y - s * 0.35f, s * 0.85f, Path.Direction.CW) }
+                full.op(bite, Path.Op.DIFFERENCE)
+                c.drawPath(full, paint)
+            }
         }
         c.drawPath(path, paint)
     }

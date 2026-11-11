@@ -179,11 +179,27 @@ private class Session(private val socket: Socket, private val token: String, pri
                     "OPEN" -> p.getOrNull(1)?.let { open(it) }
                     "TOUCH" -> if (p.size >= 4) touch(p[1].toInt(), p[2].toFloat(), p[3].toFloat())
                     "KEY" -> p.getOrNull(1)?.toIntOrNull()?.let { key(it) }
+                    "SCREEN" -> setMainDisplay(p.getOrNull(1) != "0")
                 }
             }
         } catch (e: Exception) {
             runCatching { socket.close() } // stops the video loop too
         }
+    }
+
+    /**
+     * Turn the phone's real screen off/on without sleeping the device, so the hidden display and
+     * your taps keep working (the scrcpy trick): power the panel off at SurfaceFlinger level while
+     * PowerManager still thinks the display is on. Hidden API, available to the shell uid.
+     */
+    private fun setMainDisplay(on: Boolean) {
+        runCatching {
+            val sc = Class.forName("android.view.SurfaceControl")
+            val token = sc.getMethod("getInternalDisplayToken").invoke(null) as? android.os.IBinder ?: return
+            val mode = if (on) 2 else 0 // POWER_MODE_NORMAL / POWER_MODE_OFF
+            sc.getMethod("setDisplayPowerMode", android.os.IBinder::class.java, Int::class.javaPrimitiveType)
+                .invoke(null, token, mode)
+        }.onFailure { Log.w(TAG, "setDisplayPowerMode failed", it) }
     }
 
     /** Launch (or bring forward) an app on the hidden display. */

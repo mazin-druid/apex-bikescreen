@@ -72,6 +72,7 @@ class BikeActivity : Activity() {
 
     private var landscape = false
     private var openPkg: String? = null
+    private var mainOff = false
     private var bikeBattery = "--"
     private val render = { render() }
 
@@ -297,6 +298,12 @@ class BikeActivity : Activity() {
         r.addView(roundButton("back", 54) { if (screen.streaming) screen.back() else goHome() }, lp())
         r.addView(roundButton("minus", 54) { send("VDN") }, lp())
         r.addView(roundButton("plus", 54) { send("VUP") }, lp())
+        // turn the MAIN phone's screen off/on (Shizuku mode); dims this control while off
+        r.addView(roundButton("moon", 54) {
+            mainOff = !mainOff
+            screen.mainScreenOff(mainOff)
+            Toast.makeText(this, if (mainOff) "Phone screen off" else "Phone screen on", Toast.LENGTH_SHORT).show()
+        }, lp())
         return r
     }
 
@@ -454,6 +461,8 @@ class BikeActivity : Activity() {
 
     private fun goHome() {
         openPkg = null
+        if (mainOff) { mainOff = false } // leave() restores the phone screen
+        screen.leave()
         render()
     }
 

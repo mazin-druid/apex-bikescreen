@@ -75,31 +75,66 @@ object MainWifi {
     var network: Network? = null
         private set
 
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private var appCtx: Context? = null
+    private var creds: Pair<String, String>? = null
+    private var onChanged: (() -> Unit)? = null
+    private var want = false
+    private val rejoin = Runnable { request() }
+
     fun join(ctx: Context, name: String, pass: String, changed: () -> Unit) {
-        if (joined == name && callback != null) return
-        leave(ctx)
+        appCtx = ctx.applicationContext
+        creds = name to pass
+        onChanged = changed
+        want = true
+        request()
+    }
+
+    private fun request() {
+        val ctx = appCtx ?: return
+        val (name, pass) = creds ?: return
+        if (!want) return
+        unregister()
         val cm = ctx.getSystemService(ConnectivityManager::class.java)
         val spec = WifiNetworkSpecifier.Builder().setSsid(name).setWpa2Passphrase(pass).build()
-        val request = NetworkRequest.Builder()
+        val req = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) // local link only
             .setNetworkSpecifier(spec)
             .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(n: Network) { network = n; changed() }
-            override fun onLost(n: Network) { if (network == n) network = null; changed() }
-            override fun onUnavailable() { network = null; joined = null; callback = null; changed() }
+            override fun onAvailable(n: Network) { network = n; onChanged?.invoke() }
+            override fun onLost(n: Network) {
+                if (network == n) network = null
+                onChanged?.invoke()
+                scheduleRejoin() // dropped mid-ride: keep trying to get back on the bike Wi-Fi
+            }
+            override fun onUnavailable() { network = null; onChanged?.invoke(); scheduleRejoin() }
         }
         callback = cb
         joined = name
-        // The first time Android asks "Connect to BikeScreen?"; after that it reconnects by itself.
-        cm.requestNetwork(request, cb)
+        // The first time Android asks "Connect to BikeScreen?"; after that it reconnects on its own.
+        cm.requestNetwork(req, cb)
+    }
+
+    private fun scheduleRejoin() {
+        if (!want) return
+        main.removeCallbacks(rejoin)
+        main.postDelayed(rejoin, 3000)
+    }
+
+    private fun unregister() {
+        val ctx = appCtx ?: return
+        callback?.let { runCatching { ctx.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } }
+        callback = null
     }
 
     fun leave(ctx: Context) {
-        callback?.let { runCatching { ctx.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } }
-        callback = null
+        want = false
+        main.removeCallbacks(rejoin)
+        unregister()
         joined = null
         network = null
+        creds = null
     }
 }
