@@ -50,6 +50,7 @@ class BikeActivity : Activity() {
     private lateinit var song: TextView
     private lateinit var artist: TextView
     private lateinit var play: Icon
+    private lateinit var pinnedStrip: LinearLayout
 
     // app stage placeholder (shown until the first frame arrives)
     private lateinit var appStage: LinearLayout
@@ -117,18 +118,20 @@ class BikeActivity : Activity() {
 
     override fun onStop() {
         BikeState.listeners.remove(render)
-        unregisterReceiver(battery)
+        runCatching { unregisterReceiver(battery) } // never crash if it wasn't registered
         super.onStop()
     }
 
     /** Back always lands on the dashboard (your home screen); in-app back is the rail's Back button. */
     @Deprecated("Still called for apps without predictive back")
     override fun onBackPressed() {
-        when {
-            launcher.visibility == View.VISIBLE -> closeLauncher()
-            openPkg != null -> goHome()
-            else -> moveTaskToBack(true)
-        }
+        runCatching {
+            when {
+                ::launcher.isInitialized && launcher.visibility == View.VISIBLE -> closeLauncher()
+                openPkg != null -> goHome()
+                else -> moveTaskToBack(true)
+            }
+        }.onFailure { moveTaskToBack(true) }
     }
 
     // ---------- premium surfaces ----------
@@ -232,32 +235,37 @@ class BikeActivity : Activity() {
             onTap { if (BikeState.connected) openApp(PhoneListener.MAPS) }
         }
 
-        song = text(22f, Palette.TEXT, bold = true, lines = 1)
-        artist = text(15f, Palette.DIM, lines = 1)
-        play = Icon(this, "play").apply { setPadding(dp(12), dp(12), dp(12), dp(12)); onTap { send("PLAY") } }
+        // Proper media control: title + artist on the left, real prev / play-pause / next on the right.
+        song = text(19f, Palette.TEXT, bold = true, lines = 1)
+        artist = text(14f, Palette.DIM, lines = 1)
+        play = Icon(this, "play")
         val nowPlaying = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = keyBg(Palette.CARD, 22)
-            setPadding(dp(20), dp(10), dp(12), dp(10))
+            setPadding(dp(18), dp(8), dp(10), dp(8))
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(song); addView(artist)
                 onTap { BikeState.media?.getOrNull(4)?.takeIf { it.isNotEmpty() }?.let { openApp(it) } }
             }, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(roundButton("prev", 52) { send("PREV") })
-            addView(play, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginStart = dp(4); marginEnd = dp(4) })
-            addView(roundButton("next", 52) { send("NEXT") })
+            addView(roundButton("prev", 48, Palette.RAISED) { send("PREV") },
+                LinearLayout.LayoutParams(dp(48), dp(48)).apply { marginEnd = dp(6) })
+            // one accent only: yellow belongs to the turn sign, so the play key stays neutral
+            play.apply { background = keyBg(Palette.RAISED, 30); tint = Palette.TEXT; setPadding(dp(15), dp(15), dp(15), dp(15)); onTap { send("PLAY") } }
+            addView(play, LinearLayout.LayoutParams(dp(60), dp(60)).apply { marginEnd = dp(6) })
+            addView(roundButton("next", 48, Palette.RAISED) { send("NEXT") }, LinearLayout.LayoutParams(dp(48), dp(48)))
         }
 
-        val appsBtn = pill("Apps", Palette.RAISED, 18f) { openLauncher() }
+        // Pinned apps for one-tap launching, filled in render(); last tile opens the full launcher.
+        pinnedStrip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER }
 
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(12), dp(4), dp(12), dp(12))
-            addView(navCard, LinearLayout.LayoutParams(-1, 0, 2.4f).apply { bottomMargin = dp(10) })
-            addView(nowPlaying, LinearLayout.LayoutParams(-1, 0, 1f))
-            addView(appsBtn, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(10) })
+            addView(navCard, LinearLayout.LayoutParams(-1, 0, 1f).apply { bottomMargin = dp(10) })
+            addView(nowPlaying, LinearLayout.LayoutParams(-1, dp(76)).apply { bottomMargin = dp(10) })
+            addView(pinnedStrip, LinearLayout.LayoutParams(-1, dp(92)))
         }
 
         return LinearLayout(this).apply {
@@ -271,6 +279,17 @@ class BikeActivity : Activity() {
     private fun batteryPill(label: String) = text(13f, Palette.DIM, bold = true).apply {
         background = rounded(Palette.CARD, 11)
         setPadding(dp(10), dp(5), dp(10), dp(5))
+    }
+
+    /** Battery reads amber under 35%, red under 15% — the number carries the warning. */
+    private fun setBattery(view: TextView, label: String, value: String) {
+        view.text = "$label $value"
+        val n = value.filter { it.isDigit() }.toIntOrNull() ?: 100
+        view.setTextColor(if (value == "--") Palette.DIM else when {
+            n <= 15 -> Palette.RED
+            n <= 35 -> Palette.AMBER
+            else -> Palette.DIM
+        })
     }
 
     // ----- app placeholder (until first frame) -----
@@ -479,6 +498,46 @@ class BikeActivity : Activity() {
         render()
     }
 
+    /** Dashboard quick-launch: your pinned apps, then an "All apps" tile. */
+    private fun fillPinned() {
+        pinnedStrip.removeAllViews()
+        fun cell(content: View, label: String, tap: () -> Unit, hold: (() -> Unit)? = null): View =
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+                background = pressable(Color.TRANSPARENT, 18)
+                setPadding(dp(4), dp(8), dp(4), dp(8))
+                addView(FrameLayout(context).apply {
+                    background = keyBg(Palette.RAISED, 18)
+                    addView(content, FrameLayout.LayoutParams(-1, -1).apply { val p = dp(9); setMargins(p, p, p, p) })
+                }, LinearLayout.LayoutParams(dp(50), dp(50)))
+                addView(text(12f, Palette.DIM, lines = 1).apply { text = label; gravity = Gravity.CENTER },
+                    LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(5) })
+                onTap(tap)
+                hold?.let { setOnLongClickListener { performHapticFeedback(HapticFeedbackConstants.LONG_PRESS); it(); true } }
+            }
+
+        val pins = BikeState.catalog.pins.mapNotNull { BikeState.catalog.apps[it] }.take(if (landscape) 9 else 4)
+        pins.forEach { app ->
+            pinnedStrip.addView(
+                cell(appIcon(app), app.label, { openApp(app.pkg) }, {
+                    BikeState.catalog.togglePin(app.pkg); AppStore.savePrefs(); fillPinned()
+                }),
+                LinearLayout.LayoutParams(0, -1, 1f)
+            )
+        }
+        // the "All apps" tile is always last
+        pinnedStrip.addView(
+            cell(Icon(this, "grid").apply { tint = Palette.TEXT }, "All apps", { openLauncher() }),
+            LinearLayout.LayoutParams(0, -1, 1f)
+        )
+        // fill remaining slots so tiles don't stretch when there are few
+        val slots = (if (landscape) 10 else 5)
+        repeat((slots - pins.size - 1).coerceAtLeast(0)) {
+            pinnedStrip.addView(View(this), LinearLayout.LayoutParams(0, -1, 1f))
+        }
+    }
+
     private fun exit() {
         stopService(Intent(this, BikeLinkService::class.java))
         getSharedPreferences("bikescreen", MODE_PRIVATE).edit().remove("role").apply()
@@ -504,8 +563,8 @@ class BikeActivity : Activity() {
         linkDot.text = if (s.connected) "● Connected" else "○ ${s.status}"
         linkDot.setTextColor(if (s.connected) Palette.GREEN else Palette.AMBER)
         val mb = s.mainBattery
-        batteryPhone.text = "Phone " + (mb?.let { it.getOrElse(1) { "?" } + "%" + if (it.getOrNull(2) == "1") "⚡" else "" } ?: "--")
-        batteryBike.text = "Bike $bikeBattery"
+        setBattery(batteryPhone, "Phone", mb?.let { it.getOrElse(1) { "?" } + "%" + if (it.getOrNull(2) == "1") "⚡" else "" } ?: "--")
+        setBattery(batteryBike, "Bike", bikeBattery)
 
         // the road sign
         if (!s.connected) {
@@ -523,7 +582,7 @@ class BikeActivity : Activity() {
                 navArrow.visibility = View.GONE
                 navDist.textSize = 34f
                 navDist.text = "Ready to ride"
-                navInstruction.text = "Tap to open Maps · or Apps below"
+                navInstruction.text = "Tap to open Maps, or pick an app below"
             } else {
                 val step = Maneuver.parse(nav.getOrElse(1) { "" }, nav.getOrElse(2) { "" })
                 navArrow.visibility = if (step.kind == Maneuver.Kind.NONE) View.GONE else View.VISIBLE
@@ -543,6 +602,8 @@ class BikeActivity : Activity() {
         song.text = s.media?.getOrNull(1)?.ifEmpty { null } ?: "Nothing playing"
         artist.text = s.media?.getOrNull(2)?.ifEmpty { null } ?: " "
         play.kind = if (s.media?.getOrNull(3) == "1") "pause" else "play"
+
+        if (openPkg == null) fillPinned()
 
         // call banner over everything except the launcher
         val call = s.call
