@@ -7,6 +7,7 @@ import android.app.PendingIntent
 import android.bluetooth.BluetoothDevice
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.BatteryManager
 import java.util.UUID
 
@@ -34,7 +35,7 @@ object Protocol {
     const val ID_BYTES = 6
     const val NAME_BYTES = 15
 
-    val COMMANDS = setOf("PLAY", "NEXT", "PREV", "VUP", "VDN", "ANS", "END")
+    val COMMANDS = setOf("PLAY", "NEXT", "PREV", "VUP", "VDN", "ANS", "END", "APPS")
 
     fun encode(vararg parts: Any): String =
         parts.joinToString("|") { it.toString().replace('|', '/').take(80) }
@@ -89,6 +90,10 @@ class Saved(ctx: Context) {
 /** Main phone state. All access happens on the main thread. */
 object MainState {
     val latest = LinkedHashMap<Char, String>() // last value of each message type
+    /** Bulk messages (app list, icons) sent in order whenever no live update is waiting. */
+    val bulk = ArrayDeque<String>()
+    var kick: (() -> Unit)? = null
+    var payload = 20
     var onChange: ((Char) -> Unit)? = null
     var running = false
     var status = "Link is off"
@@ -124,6 +129,8 @@ object BikeState {
     var media: List<String>? = null
     var call: List<String>? = null
     var mainBattery: List<String>? = null
+    val catalog = AppCatalog()
+    val icons = HashMap<String, Bitmap>()
     var send: ((String) -> Unit)? = null
     val listeners = mutableSetOf<() -> Unit>()
 

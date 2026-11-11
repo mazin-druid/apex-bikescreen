@@ -11,8 +11,8 @@ android {
         applicationId = "dev.bikescreen"
         minSdk = 31 // Android 12+
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "0.4.0"
     }
 
     compileOptions {
@@ -28,3 +28,7 @@ kotlin {
 
 // APK file name carries the version: BikeScreen-v0.2.0-debug.apk / -release.apk
 base { archivesName.set("BikeScreen-v${android.defaultConfig.versionName}") }
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+}

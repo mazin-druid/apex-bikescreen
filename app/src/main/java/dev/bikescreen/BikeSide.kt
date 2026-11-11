@@ -52,6 +52,7 @@ class BikeLinkService : Service() {
         startForeground(2, serviceNotification("Starting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         bt = getSystemService(BluetoothManager::class.java)
         BikeState.name = screenName()
+        AppStore.init(this)
         BikeState.send = { cmd ->
             if (outbox.size < 10) outbox.add(cmd) // ignore button mashing while disconnected
             pump()
@@ -146,6 +147,7 @@ class BikeLinkService : Service() {
                     stopAdvertising() // saves battery; starts again when the phone leaves
                     BikeState.connected = true
                     status("Connected")
+                    BikeState.send?.invoke("APPS") // refresh the main phone's app list every connection
                     pump()
                 } else if (device == phone) {
                     lost()
@@ -173,7 +175,7 @@ class BikeLinkService : Service() {
         ) {
             if (responseNeeded) server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
             val msg = value?.toString(Charsets.UTF_8) ?: return
-            if (characteristic.uuid == Protocol.STATE && msg.isNotEmpty()) handler.post { BikeState.apply(msg) }
+            if (characteristic.uuid == Protocol.STATE && msg.isNotEmpty()) handler.post { if (!AppStore.handle(msg)) BikeState.apply(msg) }
         }
 
         override fun onNotificationSent(device: BluetoothDevice, status: Int) {

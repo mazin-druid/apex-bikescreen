@@ -40,7 +40,7 @@ import android.widget.Toast
 
 // ---------- look & feel ----------
 
-private object Palette {
+internal object Palette {
     // "Road sign" cluster: asphalt greys, chalk text, one road-marking yellow sign.
     const val BG = 0xFF1A1D21.toInt()     // asphalt
     const val CARD = 0xFF23272C.toInt()
@@ -54,17 +54,17 @@ private object Palette {
     const val AMBER = 0xFFF2994A.toInt()
 }
 
-private fun Context.dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+internal fun Context.dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-private fun Context.rounded(color: Int, radius: Int = 22) = GradientDrawable().apply {
+internal fun Context.rounded(color: Int, radius: Int = 22) = GradientDrawable().apply {
     setColor(color)
     cornerRadius = dp(radius).toFloat()
 }
 
-private fun Context.pressable(color: Int, radius: Int = 22) =
+internal fun Context.pressable(color: Int, radius: Int = 22) =
     RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), rounded(color, radius), null)
 
-private fun Context.text(
+internal fun Context.text(
     size: Float, color: Int = Palette.TEXT, bold: Boolean = false, lines: Int = 1
 ) = TextView(this).apply {
     textSize = size
@@ -76,15 +76,15 @@ private fun Context.text(
 }
 
 /** Quiet grey label. */
-private fun Context.caption(s: String) = text(14f, Palette.DIM).apply { text = s }
+internal fun Context.caption(s: String) = text(14f, Palette.DIM).apply { text = s }
 
-private fun View.onTap(action: () -> Unit) {
+internal fun View.onTap(action: () -> Unit) {
     isClickable = true
     setOnClickListener { performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); action() }
 }
 
 /** A rounded button with a text label. */
-private fun Context.pill(
+internal fun Context.pill(
     label: String, color: Int = Palette.RAISED, size: Float = 18f, fg: Int = Palette.TEXT, action: () -> Unit
 ) =
     text(size, fg, bold = true).apply {
@@ -95,21 +95,21 @@ private fun Context.pill(
         onTap(action)
     }
 
-private fun Context.card(vertical: Boolean = true) = LinearLayout(this).apply {
+internal fun Context.card(vertical: Boolean = true) = LinearLayout(this).apply {
     orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
     background = rounded(Palette.CARD, 26)
     setPadding(dp(20), dp(16), dp(20), dp(16))
 }
 
-private fun Context.fill(weight: Float, vertical: Boolean, gap: Int = 6) =
+internal fun Context.fill(weight: Float, vertical: Boolean, gap: Int = 6) =
     (if (vertical) LinearLayout.LayoutParams(-1, 0, weight) else LinearLayout.LayoutParams(0, -1, weight))
         .apply { val m = dp(gap); setMargins(m, m, m, m) }
 
-private fun Context.wrap(gap: Int = 6) =
+internal fun Context.wrap(gap: Int = 6) =
     LinearLayout.LayoutParams(-1, -2).apply { val m = dp(gap); setMargins(m, m, m, m) }
 
 /** Crisp, resolution-independent media icons drawn in code (no image files needed). */
-private class Icon(ctx: Context, kind: String) : View(ctx) {
+internal class Icon(ctx: Context, kind: String) : View(ctx) {
     var kind = kind
         set(v) { field = v; invalidate() }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.TEXT }
@@ -136,12 +136,21 @@ private class Icon(ctx: Context, kind: String) : View(ctx) {
                 c.drawRoundRect(x - s, y - s * 0.14f, x + s, y + s * 0.14f, s / 6, s / 6, paint)
                 c.drawRoundRect(x - s * 0.14f, y - s, x + s * 0.14f, y + s, s / 6, s / 6, paint)
             }
+            "home" -> {
+                path.moveTo(x - s, y - s * 0.05f); path.lineTo(x, y - s); path.lineTo(x + s, y - s * 0.05f); path.close()
+                c.drawRoundRect(x - s * 0.7f, y - s * 0.1f, x + s * 0.7f, y + s, s / 6, s / 6, paint)
+            }
+            "grid" -> for (i in 0..1) for (j in 0..1) {
+                val l = x - s + i * s * 1.1f
+                val t = y - s + j * s * 1.1f
+                c.drawRoundRect(l, t, l + s * 0.9f, t + s * 0.9f, s / 5, s / 5, paint)
+            }
         }
         c.drawPath(path, paint)
     }
 }
 
-private fun Context.iconButton(kind: String, color: Int = Palette.RAISED, action: () -> Unit) =
+internal fun Context.iconButton(kind: String, color: Int = Palette.RAISED, action: () -> Unit) =
     Icon(this, kind).apply { background = pressable(color); onTap(action) }
 
 // ---------- role picker + main phone setup ----------
@@ -488,251 +497,3 @@ class MainActivity : Activity() {
     }
 }
 
-// ---------- the riding screen ----------
-
-class BikeActivity : Activity() {
-    private lateinit var link: TextView
-    private lateinit var batteries: TextView
-    private lateinit var navMain: TextView
-    private lateinit var navSub: TextView
-    private lateinit var navCard: LinearLayout
-    private lateinit var song: TextView
-    private lateinit var artist: TextView
-    private lateinit var play: Icon
-    private lateinit var callLayer: LinearLayout
-    private lateinit var callKind: TextView
-    private lateinit var caller: TextView
-    private lateinit var accept: TextView
-    private lateinit var decline: TextView
-    private var bikeBattery = "--"
-    private val render = { render() }
-
-    private val battery = object : BroadcastReceiver() {
-        override fun onReceive(c: Context, i: Intent) {
-            val (pct, charging) = batteryOf(i)
-            bikeBattery = "$pct%" + if (charging) " ⚡" else ""
-            render()
-        }
-    }
-
-    private fun send(cmd: String) = BikeState.send?.invoke(cmd)
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        window.statusBarColor = Palette.BG
-        window.navigationBarColor = Palette.BG
-        build()
-        startForegroundService(Intent(this, BikeLinkService::class.java))
-    }
-
-    /** Rebuild for portrait/landscape when the phone is rotated in its mount. */
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        build()
-        render()
-    }
-
-    private fun build() {
-        val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-
-        // header: link state + both batteries
-        link = text(15f, Palette.DIM, bold = true)
-        batteries = text(15f, Palette.DIM, bold = true).apply { gravity = Gravity.END }
-        val header = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(4), dp(10), dp(4))
-            addView(link, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(batteries, LinearLayout.LayoutParams(-2, -2))
-        }
-
-        // navigation card
-        // The one bold element: the next turn as a yellow road sign.
-        navMain = text(if (landscape) 44f else 52f, Palette.INK, bold = true, lines = 2)
-        navSub = text(20f, 0xCC121416.toInt(), lines = 2)
-        navCard = card().apply {
-            gravity = Gravity.CENTER_VERTICAL
-            background = rounded(Palette.SIGN, 8)
-            setPadding(dp(22), dp(18), dp(22), dp(18))
-            addView(navMain.apply { setPadding(0, 0, 0, dp(4)) })
-            addView(navSub)
-        }
-
-        // music card
-        song = text(22f, bold = true)
-        artist = text(16f, Palette.DIM)
-        play = iconButton("play") { send("PLAY") }
-        val controls = LinearLayout(this).apply {
-            addView(iconButton("prev") { send("PREV") }, fill(1f, vertical = false, gap = 5))
-            addView(play, fill(1.3f, vertical = false, gap = 5))
-            addView(iconButton("next") { send("NEXT") }, fill(1f, vertical = false, gap = 5))
-        }
-        val music = card().apply {
-            addView(song)
-            addView(artist.apply { setPadding(0, 0, 0, dp(10)) })
-            addView(controls, LinearLayout.LayoutParams(-1, 0, 1f))
-        }
-
-        // volume
-        val volume = card(vertical = false).apply {
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            gravity = Gravity.CENTER_VERTICAL
-            addView(iconButton("minus") { send("VDN") }, fill(1f, vertical = false, gap = 4))
-            addView(caption("Volume").apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(0, -2, 0.8f))
-            addView(iconButton("plus") { send("VUP") }, fill(1f, vertical = false, gap = 4))
-        }
-
-        // bottom actions
-        val actions = LinearLayout(this).apply {
-            addView(pill("Maps", Palette.CARD, 16f) { openMaps() }, fill(1f, vertical = false, gap = 4))
-            addView(pill("Apps", Palette.CARD, 16f) { showApps() }, fill(1f, vertical = false, gap = 4))
-            addView(pill("Home", Palette.CARD, 16f) { moveTaskToBack(true) }, fill(1f, vertical = false, gap = 4))
-            addView(pill("Exit", Palette.CARD, 16f) {
-                Toast.makeText(this@BikeActivity, "Hold to exit", Toast.LENGTH_SHORT).show()
-            }.apply { setOnLongClickListener { exit(); true } }, fill(1f, vertical = false, gap = 4))
-        }
-
-        val content = if (landscape) {
-            LinearLayout(this).apply {
-                addView(LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    addView(header, LinearLayout.LayoutParams(-1, -2))
-                    addView(navCard, fill(1f, vertical = true))
-                }, LinearLayout.LayoutParams(0, -1, 1.1f))
-                addView(LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    addView(music, fill(2.2f, vertical = true))
-                    addView(volume, fill(1f, vertical = true))
-                    addView(actions, LinearLayout.LayoutParams(-1, dp(64)))
-                }, LinearLayout.LayoutParams(0, -1, 1f))
-            }
-        } else {
-            LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                addView(header, LinearLayout.LayoutParams(-1, -2))
-                addView(navCard, fill(1.6f, vertical = true))
-                addView(music, fill(1.9f, vertical = true))
-                addView(volume, fill(0.75f, vertical = true))
-                addView(actions, LinearLayout.LayoutParams(-1, dp(68)))
-            }
-        }
-
-        // call screen, shown on top of everything
-        callKind = caption("Incoming call").apply { gravity = Gravity.CENTER }
-        caller = text(38f, bold = true, lines = 2).apply { gravity = Gravity.CENTER }
-        decline = pill("Decline", Palette.RED, 24f) { send("END") }
-        accept = pill("Answer", Palette.GREEN, 24f) { send("ANS") }
-        callLayer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            setBackgroundColor(0xF20B0D10.toInt())
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-            visibility = View.GONE
-            isClickable = true // block taps reaching the screen underneath
-            addView(callKind, LinearLayout.LayoutParams(-1, -2))
-            addView(caller, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(12), 0, dp(40)) })
-            addView(LinearLayout(context).apply {
-                addView(decline, fill(1f, vertical = false))
-                addView(accept, fill(1f, vertical = false))
-            }, LinearLayout.LayoutParams(-1, dp(150)))
-        }
-
-        setContentView(FrameLayout(this).apply {
-            setBackgroundColor(Palette.BG)
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            addView(content)
-            addView(callLayer)
-        })
-    }
-
-    override fun onStart() {
-        super.onStart()
-        BikeState.listeners.add(render)
-        registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        // Hide only the status bar; the navigation bar stays so Back/Home always work.
-        window.insetsController?.hide(WindowInsets.Type.statusBars())
-        render()
-    }
-
-    override fun onStop() {
-        BikeState.listeners.remove(render)
-        unregisterReceiver(battery)
-        super.onStop()
-    }
-
-    /** Back = go to the home screen. The link keeps running in the background. */
-    @Deprecated("Still called for apps without predictive back")
-    override fun onBackPressed() {
-        moveTaskToBack(true)
-    }
-
-    private fun render() {
-        val s = BikeState
-        link.text = if (s.connected) "● Connected" else "○ ${s.status}"
-        link.setTextColor(if (s.connected) Palette.GREEN else Palette.AMBER)
-        val main = s.mainBattery?.let { it.getOrElse(1) { "?" } + "%" + if (it.getOrNull(2) == "1") " ⚡" else "" } ?: "--"
-        batteries.text = "Phone $main     Screen $bikeBattery"
-
-        // Not paired/connected: the sign turns grey and tells you exactly what to do on the main phone.
-        if (!s.connected) {
-            navCard.background = rounded(Palette.RAISED, 8)
-            navMain.setTextColor(Palette.TEXT)
-            navSub.setTextColor(Palette.DIM)
-            navMain.text = "Waiting for your phone"
-            navSub.text = "On your main phone, open BikeScreen and tap Connect next to “${s.name.ifEmpty { "this phone" }}”."
-        } else {
-            navCard.background = rounded(Palette.SIGN, 8)
-            navMain.setTextColor(Palette.INK)
-            navSub.setTextColor(0xCC121416.toInt())
-            val nav = s.nav
-            navMain.text = nav?.getOrNull(1)?.ifEmpty { null } ?: "No route"
-            navSub.text = nav?.getOrNull(2)?.ifEmpty { null } ?: "Start Google Maps on your phone"
-        }
-
-        val media = s.media
-        song.text = media?.getOrNull(1)?.ifEmpty { null } ?: "Nothing playing"
-        artist.text = media?.getOrNull(2)?.ifEmpty { null } ?: " "
-        play.kind = if (media?.getOrNull(3) == "1") "pause" else "play"
-
-        val call = s.call
-        callLayer.visibility = if (call == null) View.GONE else View.VISIBLE
-        if (call != null) {
-            val ringing = call.getOrNull(2) == "r"
-            callKind.text = if (ringing) "Incoming call" else "On call"
-            caller.text = call.getOrNull(1) ?: "Call"
-            accept.visibility = if (ringing) View.VISIBLE else View.GONE
-            decline.text = if (ringing) "Decline" else "Hang up"
-        }
-    }
-
-    /** Google Maps, or an offline map app if this phone has no Google apps; otherwise let the rider pick. */
-    private fun openMaps() {
-        val maps = listOf(PhoneListener.MAPS, "net.osmand.plus", "net.osmand", "app.organicmaps")
-        val i = maps.firstNotNullOfOrNull { packageManager.getLaunchIntentForPackage(it) }
-        if (i != null) startActivity(i) else showApps()
-    }
-
-    /** Every app on this phone (ReVanced, Maps, …) — open one, come back with Back or Home. */
-    private fun showApps() {
-        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val apps = packageManager.queryIntentActivities(launcher, 0)
-            .filter { it.activityInfo.packageName != packageName }
-            .map { it.loadLabel(packageManager).toString() to it.activityInfo }
-            .sortedBy { it.first.lowercase() }
-        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-            .setTitle("Open app")
-            .setItems(apps.map { it.first }.toTypedArray()) { _, which ->
-                val a = apps[which].second
-                startActivity(Intent(launcher).setClassName(a.packageName, a.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }
-            .show()
-    }
-
-    /** Long-press only, so a bump in the road can't close the screen. */
-    private fun exit() {
-        stopService(Intent(this, BikeLinkService::class.java))
-        getSharedPreferences("bikescreen", MODE_PRIVATE).edit().remove("role").apply()
-        startActivity(Intent(this, MainActivity::class.java))
-        finish()
-    }
-}
