@@ -60,6 +60,7 @@ class BikeActivity : Activity() {
     // chrome over an open app
     private lateinit var rail: LinearLayout
     private lateinit var railApp: ImageView
+    private lateinit var appArea: View
 
     // overlays
     private lateinit var launcher: FrameLayout
@@ -120,11 +121,11 @@ class BikeActivity : Activity() {
         super.onStop()
     }
 
+    /** Back always lands on the dashboard (your home screen); in-app back is the rail's Back button. */
     @Deprecated("Still called for apps without predictive back")
     override fun onBackPressed() {
         when {
             launcher.visibility == View.VISIBLE -> closeLauncher()
-            openPkg != null && screen.streaming -> screen.back()
             openPkg != null -> goHome()
             else -> moveTaskToBack(true)
         }
@@ -160,15 +161,29 @@ class BikeActivity : Activity() {
         launcher = buildLauncher()
         callBanner = buildCallBanner()
 
+        // The app sits BESIDE the control rail (its own slim gutter), so controls never hide content.
+        val stageCell = FrameLayout(this).apply {
+            setBackgroundColor(Palette.BG)
+            addView(screen.view, FrameLayout.LayoutParams(-1, -1))
+            addView(appStage, FrameLayout.LayoutParams(-1, -1))
+        }
+        appArea = LinearLayout(this).apply {
+            orientation = if (landscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+            setBackgroundColor(Palette.BG)
+            visibility = View.GONE
+            if (landscape) {
+                addView(rail, LinearLayout.LayoutParams(dp(66), -1))
+                addView(stageCell, LinearLayout.LayoutParams(0, -1, 1f))
+            } else {
+                addView(stageCell, LinearLayout.LayoutParams(-1, 0, 1f))
+                addView(rail, LinearLayout.LayoutParams(-1, dp(66)))
+            }
+        }
+
         root = FrameLayout(this).apply {
             setBackgroundColor(Palette.BG)
-            addView(screen.view, FrameLayout.LayoutParams(-1, -1))           // live app, full-bleed
             addView(dashboard, FrameLayout.LayoutParams(-1, -1))             // idle dashboard
-            addView(appStage, FrameLayout.LayoutParams(-1, -1))              // app placeholder
-            addView(rail, FrameLayout.LayoutParams(-2, -2,                   // floating controls
-                (if (landscape) Gravity.START else Gravity.BOTTOM) or Gravity.CENTER_HORIZONTAL or Gravity.CENTER_VERTICAL).apply {
-                val m = dp(10); setMargins(m, m, m, m)
-            })
+            addView(appArea, FrameLayout.LayoutParams(-1, -1))               // rail + app, side by side
             addView(callBanner, FrameLayout.LayoutParams(-1, dp(118), Gravity.TOP).apply {
                 val m = dp(10); setMargins(m, m, m, m)
             })
@@ -282,24 +297,22 @@ class BikeActivity : Activity() {
         val r = LinearLayout(this).apply {
             orientation = if (landscape) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            background = rounded(0xE6121519.toInt(), 30)
-            setPadding(dp(8), dp(8), dp(8), dp(8))
-            visibility = View.GONE
-            elevation = dp(8).toFloat()
+            background = rounded(Palette.CARD, 0) // slim solid gutter, flush to the edge
+            setPadding(dp(5), dp(5), dp(5), dp(5))
         }
-        fun lp() = LinearLayout.LayoutParams(dp(54), dp(54)).apply { val m = dp(4); setMargins(m, m, m, m) }
+        val d = 48
+        fun lp() = LinearLayout.LayoutParams(dp(d), dp(d)).apply { val m = dp(3); setMargins(m, m, m, m) }
         railApp = ImageView(this).apply {
-            background = keyBg(Palette.SIGN, 27)
-            val p = dp(9); setPadding(p, p, p, p)
-            onTap { goHome() } // the live app's own tile → back to dashboard
+            background = keyBg(Palette.SIGN, d / 2)
+            val p = dp(8); setPadding(p, p, p, p)
+            onTap { goHome() } // the live app's own key → back to dashboard
         }
-        r.addView(roundButton("grid", 54, Palette.RAISED) { openLauncher() }, lp())
+        r.addView(roundButton("grid", d, Palette.RAISED) { openLauncher() }, lp())
         r.addView(railApp, lp())
-        r.addView(roundButton("back", 54) { if (screen.streaming) screen.back() else goHome() }, lp())
-        r.addView(roundButton("minus", 54) { send("VDN") }, lp())
-        r.addView(roundButton("plus", 54) { send("VUP") }, lp())
-        // turn the MAIN phone's screen off/on (Shizuku mode); dims this control while off
-        r.addView(roundButton("moon", 54) {
+        r.addView(roundButton("back", d) { if (screen.streaming) screen.back() else goHome() }, lp())
+        r.addView(roundButton("minus", d) { send("VDN") }, lp())
+        r.addView(roundButton("plus", d) { send("VUP") }, lp())
+        r.addView(roundButton("moon", d) {
             mainOff = !mainOff
             screen.mainScreenOff(mainOff)
             Toast.makeText(this, if (mainOff) "Phone screen off" else "Phone screen on", Toast.LENGTH_SHORT).show()
@@ -478,11 +491,11 @@ class BikeActivity : Activity() {
         val projecting = openPkg != null && s.projection != null
         val live = projecting && screen.streaming
 
-        // which full-bleed layer shows
+        // which layer shows
         dashboard.visibility = if (openPkg == null) View.VISIBLE else View.GONE
+        appArea.visibility = if (openPkg != null) View.VISIBLE else View.GONE
         screen.view.visibility = if (projecting) View.VISIBLE else View.GONE
         appStage.visibility = if (openPkg != null && !live) View.VISIBLE else View.GONE
-        rail.visibility = if (openPkg != null) View.VISIBLE else View.GONE
         appStageNote.text = if (s.projection == null)
             "Your phone isn't sharing its apps yet.\nOn the main phone, tap the BikeScreen notification and choose Start."
         else screen.note
