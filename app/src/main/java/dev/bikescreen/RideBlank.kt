@@ -78,7 +78,7 @@ class RideBlankActivity : Activity() {
             setOnTouchListener { _, e -> onHold(e); true }
         })
         main.postDelayed({ hint.animate().alpha(0f).setDuration(600).start() }, 6000)
-        if (intent.getBooleanExtra("fromHelper", false)) main.postDelayed(watch, 1500)
+        main.postDelayed(watch, 1500) // every cover follows riding-dark, so the moon can always close it
     }
 
     private fun onHold(e: MotionEvent) {

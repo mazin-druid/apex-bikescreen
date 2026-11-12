@@ -96,7 +96,7 @@ class MainLinkService : Service() {
         MainState.forget = { id -> forget(id) }
         MainState.refreshScan = { updateScan() }
         MainState.kick = { pump() }
-        ProjectionHost.hook()
+        ProjectionHost.hook(this)
 
         registerReceiver(btState, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
         registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -498,7 +498,8 @@ object Commands {
             // The bike opens apps over the video link; this only fires when that link isn't up yet.
             else -> AppMessages.parseOpen(cmd)?.let {
                 if (!ProjectionHost.running) {
-                    if (ProjectionHost.useShizuku(ctx)) ProjectionHost.start() else MirrorActivity.ask(ctx)
+                    // helper first (panel can go off); Mirror if it can't start
+                    if (ProjectionHost.useHelper(ctx)) ProjectionHost.start(ctx) { MirrorActivity.ask(ctx) } else MirrorActivity.ask(ctx)
                 }
             }
         }

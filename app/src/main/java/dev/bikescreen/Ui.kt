@@ -459,20 +459,42 @@ class MainActivity : Activity() {
                 { TouchService.instance != null },
                 show = { true }
             ) {
-                Toast.makeText(this, "Open Installed apps → BikeScreen touch control → On", Toast.LENGTH_LONG).show()
-                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                if (ProjectionHost.running && !MirrorService.running) {
+                    ProjectionHost.heal() // the helper switches it on for us
+                    Toast.makeText(this, "Turning Touch control on…", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "Open Installed apps → BikeScreen touch control → On", Toast.LENGTH_LONG).show()
+                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                }
+            },
+            // Mirror needs the panel on, so "dark" = backlight to minimum, which needs this permission.
+            Step("Dark while riding", "Lets BikeScreen turn this phone's brightness right down while its apps are on the bike.", {
+                Dim.allowed(this)
+            }) {
+                if (ProjectionHost.running && !MirrorService.running) ProjectionHost.heal()
+                else startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
+            },
+            // One-time pairing with this phone's own Wireless debugging: then apps run on a hidden
+            // display and this phone's screen can be truly off while riding. No Shizuku app.
+            Step("Phone screen off while riding", "Pair once with Wireless debugging. Then apps on the bike keep working with this phone's screen off.", {
+                SelfAdb.isPaired(this)
+            }, live = {
+                if (SelfAdb.isPaired(this)) "Paired"
+                else "Tap Fix, then Pair device with pairing code, and type the code into BikeScreen's notification."
+            }) {
+                SelfAdb.askForCode(this)
+                SelfAdb.openWirelessDebugging(this)
             },
             Step("Apps on the bike", "Shows your phone's apps on the bike screen.", {
                 ProjectionHost.running
             }, live = {
                 if (ProjectionHost.running) ProjectionHost.status
-                else if (ProjectionHost.useShizuku(this)) "Tap Fix to start (screen can be off while riding)."
+                else if (ProjectionHost.useHelper(this)) ProjectionHost.status.takeIf { it != "Not started" }
+                    ?: "Tap Fix to start (the screen can be off while riding)."
                 else "Tap Fix, then Start, at the start of each ride."
             }) {
-                if (ProjectionHost.useShizuku(this)) {
-                    ProjectionHost.start()
-                    // keep the phone awake with the panel blacked out, so touch keeps working screen-"off"
-                    startActivity(Intent(this, RideBlankActivity::class.java))
+                if (ProjectionHost.useHelper(this)) {
+                    ProjectionHost.start(this) { Toast.makeText(this, ProjectionHost.status, Toast.LENGTH_LONG).show() }
                 } else {
                     startActivity(Intent(this, MirrorActivity::class.java))
                 }
@@ -516,26 +538,15 @@ class MainActivity : Activity() {
 
             // Big, obvious: black this phone out for riding (keeps it awake so the bike keeps working).
             addView(pill("Turn screen off for riding", Palette.SIGN, 18f, Palette.INK) {
-                runCatching { startActivity(Intent(this@MainActivity, RideBlankActivity::class.java)) }
-                    .onFailure { Toast.makeText(this@MainActivity, "Couldn't open: ${it.message}", Toast.LENGTH_LONG).show() }
+                // same path as the bike's moon, so the bike always knows and can light it back up
+                ProjectionHost.screen(false)
+                if (!ProjectionHost.isDark) Toast.makeText(this@MainActivity,
+                    "Finish Setup above first: Touch control and Dark while riding", Toast.LENGTH_LONG).show()
             }, wrap().apply { topMargin = dp(4) })
             addView(text(13f, Palette.DIM, lines = 2).apply {
-                text = "Looks off, uses almost no power, and your apps keep running on the bike. Long-press it to wake this phone."
+                text = "Near-black and low power; your apps keep running on the bike. Hold a volume button 3 s or press power to wake it."
                 setPadding(dp(6), dp(2), dp(6), 0)
             }, wrap(0))
-
-            // how the apps reach the bike: Auto / Shizuku (screen off) / Mirror (every phone)
-            addView(pill("Apps route: ${ProjectionHost.route(context).label}", Palette.RAISED, 16f) {}.apply {
-                setOnClickListener {
-                    val r = ProjectionHost.nextRoute(this@MainActivity)
-                    Toast.makeText(this@MainActivity, when (r) {
-                        ProjectionHost.Route.AUTO -> "Auto: Shizuku when this phone allows it, otherwise Mirror"
-                        ProjectionHost.Route.SHIZUKU -> "Shizuku: phone screen can be off (needs Shizuku running)"
-                        ProjectionHost.Route.MIRROR -> "Mirror: works on every phone, one Start tap per ride"
-                    }, Toast.LENGTH_LONG).show()
-                    showMain() // rebuild so the steps match the new route (e.g. hide Touch control in Shizuku)
-                }
-            }, wrap())
 
             addView(linkToggle, wrap())
             addView(text(15f, Palette.DIM).apply {

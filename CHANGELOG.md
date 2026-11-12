@@ -3,6 +3,21 @@
 All notable changes to BikeScreen. Versions are the app's `versionName`;
 each debug APK is named `BikeScreen-v<version>-debug.apk`.
 
+## v0.49.0
+- **No Shizuku needed.** BikeScreen has its own adb: pair once with Wireless debugging (6-digit
+  code typed into a notification), then it starts its projection helper by itself as the shell user.
+  Apps run on a hidden display and the main phone's panel is truly off while riding.
+- Self-healing: when the helper starts it grants BikeScreen's own permissions (Modify system
+  settings, Extra dim, restricted settings) and turns Touch control back on after an update.
+  No PC step.
+- Robust start: survives Wi-Fi drops (Wireless debugging is restarted and the start retried every
+  10 s), app restarts (the shared secret is kept) and updates (the old helper exits cleanly, lighting
+  the panel, and is replaced).
+- The bike's moon stays in sync: opening an app no longer darkens the phone behind the main app's back.
+- Mirror mode (screen recording) stays as the fallback; while mirroring, "dark" means minimum
+  brightness plus Extra dim, since recording needs the panel on.
+- Removed the Shizuku library.
+
 ## v0.8.0
 - Setup steps now match the active mode: Touch control (Accessibility) shows only in Mirror mode.
 - Shizuku mode: a black, keep-awake screen holds the phone awake with the OLED panel dark, so touch

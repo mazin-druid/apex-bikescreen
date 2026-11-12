@@ -23,7 +23,7 @@ import java.net.Socket
 import kotlin.system.exitProcess
 
 /*
- * Everything in this file runs on the MAIN phone inside Shizuku's shell-privileged process,
+ * Everything in this file runs on the MAIN phone in the shell-privileged helper process ([HelperMain]),
  * not in the BikeScreen app. Shell rights let it create a hidden display, launch apps onto it
  * and inject touches into it. It must not touch MainState/BikeState (different process).
  */
@@ -145,7 +145,14 @@ object ProjectionServer {
 
     private fun serve(token: String, ctx: Context?) {
         try {
-            ServerSocket(PORT).use { server ->
+            // an older helper may still be exiting and holding the port: retry for a few seconds
+            var bound: ServerSocket? = null
+            for (i in 0 until 50) {
+                bound = runCatching { ServerSocket().apply { reuseAddress = true; bind(java.net.InetSocketAddress(PORT)) } }.getOrNull()
+                if (bound != null) break
+                Thread.sleep(100)
+            }
+            (bound ?: throw IOException("port $PORT busy")).use { server ->
                 while (true) {
                     val socket = server.accept()
                     socket.keepAlive = true
@@ -306,7 +313,8 @@ private class Session(private val socket: Socket, private val token: String, pri
             if (onDisplay != displayId) run("am", "display", "move-stack", rootId.toString(), displayId.toString())
         }
         run("am", "start", "--display", displayId.toString(), "-n", component.flattenToShortString())
-        ProjectionServer.dark(true) // riding: the phone's own screen goes dark once an app is on the bike
+        // No dark(true) here: the bike sends DARK through the main app when it opens an app, so the
+        // main app knows and tells the bike's moon. Darkening here too left the moon out of sync.
         Log.i(TAG, "open $pkg -> display $displayId (task ${findRootTask(pkg)})")
     }
 

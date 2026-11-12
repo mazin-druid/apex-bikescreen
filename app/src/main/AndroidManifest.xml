@@ -21,6 +21,9 @@
     <!-- Mirror mode: screen recording service + keeping the screen dimly on while riding -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.WRITE_SETTINGS" />
+    <!-- granted once from a PC: adb shell pm grant dev.bikescreen android.permission.WRITE_SECURE_SETTINGS -->
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" />
     <!-- Private bike Wi-Fi (like wireless car units): bike hosts it, main phone joins -->
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
@@ -99,13 +102,7 @@
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/touch_service" />
         </service>
 
-        <!-- Lets Shizuku hand BikeScreen its binder -->
-        <provider
-            android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="${applicationId}.shizuku"
-            android:enabled="true"
-            android:exported="true"
-            android:multiprocess="false"
-            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+        <!-- the 6-digit Wireless debugging code typed into BikeScreen's pairing notification -->
+        <receiver android:name=".PairReceiver" android:exported="false" />
     </application>
 </manifest>

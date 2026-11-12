@@ -111,6 +111,7 @@ class MirrorService : Service() {
         }, main)
         projection = p
         running = true
+        if (ProjectionHost.isDark) ProjectionHost.screen(true) // the cover would be what the bike sees
         // a dim screen keeps apps drawing while the phone rides in a pocket or tank bag
         @Suppress("DEPRECATION")
         wake = getSystemService(PowerManager::class.java)
@@ -127,6 +128,8 @@ class MirrorService : Service() {
         projection?.stop()
         wake?.let { if (it.isHeld) it.release() }
         main.post { ProjectionHost.advertise() }
+        // mirroring ended while dimmed: swap the dim for the black cover, so the phone stays dark
+        if (ProjectionHost.isDark) main.post { ProjectionHost.screen(true); ProjectionHost.screen(false) }
         super.onDestroy()
     }
 

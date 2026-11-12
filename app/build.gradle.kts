@@ -11,8 +11,8 @@ android {
         applicationId = "dev.bikescreen"
         minSdk = 31 // Android 12+
         targetSdk = 36
-        versionCode = 49
-        versionName = "0.48.0"
+        versionCode = 50
+        versionName = "0.49.0"
     }
 
     buildFeatures {
@@ -35,7 +35,9 @@ kotlin {
 base { archivesName.set("BikeScreen-v${android.defaultConfig.versionName}") }
 
 dependencies {
-    implementation("dev.rikka.shizuku:api:13.1.5")
-    implementation("dev.rikka.shizuku:provider:13.1.5")
+    // in-app adb: pair with this phone's own wireless debugging and start the helper (no Shizuku app)
+    implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
+    implementation("com.github.MuntashirAkon:sun-security-android:1.1") // self-signed cert for adb TLS
+    implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.1") // pairing needs the platform Conscrypt
     testImplementation("junit:junit:4.13.2")
 }
