@@ -173,6 +173,7 @@ class BikeActivity : Activity() {
             if (!leanEst.calibrated) return
             if (!was) saveLevel() // it just levelled itself
             rideStats.lean(leanEst.lean)
+            if (recording && BikeState.lean == null) rideTrack.lean(leanEst.lean) // a simulated lean replaces the sensor
             // a simulated lean from the main phone wins (bench testing)
             if (BikeState.lean == null && ::roadScene.isInitialized) roadScene.measuredLean = leanEst.lean
             if (BikeState.lean == null) showLean(leanEst.lean)
@@ -228,6 +229,46 @@ class BikeActivity : Activity() {
     private lateinit var stopLeanR: TextView
     private lateinit var stopHero: View
     private var rideStart = 0L // the session's ride id in the log
+    private var rideTrack = RideTrack()
+    private var recording = false   // a ride runs from Start (or a Maps route starting) to End
+    private var rideByNav = false   // started by Google Maps: ends when the route ends
+    private var hadNav = false
+
+    /** The bike phone's own GPS: the route, distance and climb for the ride report. */
+    private val gps = android.location.LocationListener { l ->
+        if (recording) rideTrack.location(l.latitude, l.longitude, if (l.hasAltitude()) l.altitude else null,
+            if (l.hasAccuracy()) l.accuracy else 99f, BikeState.speed ?: (l.speed * 3.6f).toInt())
+    }
+
+    @android.annotation.SuppressLint("MissingPermission")
+    private fun startGps() {
+        if (checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
+        runCatching {
+            getSystemService(android.location.LocationManager::class.java)
+                .requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 2000L, 5f, gps, main.looper)
+        }
+    }
+
+    private fun startRide(byNav: Boolean) {
+        if (recording) return
+        recording = true; rideByNav = byNav
+        rideStats = RideStats(profile.harshAccel, profile.harshBrake)
+        rideTrack = RideTrack()
+        rideStart = System.currentTimeMillis()
+        startGps()
+        Toast.makeText(this, if (byNav) "Ride started with your route" else "Ride started", Toast.LENGTH_SHORT).show()
+        render()
+    }
+
+    private fun endRide() {
+        if (!recording) return
+        recording = false
+        getSystemService(android.location.LocationManager::class.java)?.removeUpdates(gps)
+        if (rideStats.movingMs < 60_000) {
+            Toast.makeText(this, "Ride under a minute: not saved", Toast.LENGTH_SHORT).show()
+        } else showStopCard()
+        render()
+    }
     private var lastManeuver: String? = null
     private var pulse: android.animation.ValueAnimator? = null
     private var lastPinnedKey = ""
@@ -1034,15 +1075,14 @@ class BikeActivity : Activity() {
     /** Once a second: feed the speed into the stats and react to what happened. */
     private val rideTick = object : Runnable {
         override fun run() {
-            BikeState.speed?.let { kmh ->
+            BikeState.speed?.takeIf { recording }?.let { kmh ->
+                rideTrack.speed(kmh, android.os.SystemClock.elapsedRealtime())
                 when (rideStats.update(kmh, android.os.SystemClock.elapsedRealtime())) {
                     RideStats.Event.HARSH_ACCEL, RideStats.Event.HARSH_BRAKE -> {
                         // a short amber flash on the gauge, nothing more — no drama while moving
                         gauge.tone = Palette.AMBER
                         main.removeCallbacks(calm); main.postDelayed(calm, 2500)
                     }
-                    RideStats.Event.STOPPED -> if (rideStats.movingMs >= 60_000 && openPkg == null) showStopCard()
-                    RideStats.Event.MOVING -> hideStopCard()
                     else -> Unit
                 }
                 updateRideUi()
@@ -1142,7 +1182,7 @@ class BikeActivity : Activity() {
             elevation = dp(4).toFloat()
         }
         // switch between the animated road (Vibe) and a calm turn-by-turn view (Turns)
-        viewToggle = pill(if (turnsMode) "Vibe" else "Turns", Palette.GLASS, 14f, Palette.TEXT) { setTurnsMode(!turnsMode) }.apply {
+        viewToggle = pill("Start ride", Palette.GLASS, 14f, Palette.TEXT) { if (recording) endRide() else startRide(byNav = false) }.apply {
             setPadding(dp(16), dp(8), dp(16), dp(8))
             elevation = dp(4).toFloat()
         }
@@ -1212,7 +1252,8 @@ class BikeActivity : Activity() {
             elevation = dp(12).toFloat()
             visibility = View.GONE
             isClickable = true
-            setOnClickListener { hideStopCard() }
+            // tap the summary: the full report (saved on a background thread, so give it a moment)
+            setOnClickListener { hideStopCard(); val id = rideStart; main.postDelayed({ openReport(id) }, 300) }
             addView(panel, FrameLayout.LayoutParams(dp(if (landscape) 420 else 330), -2))
         }
     }
@@ -1241,12 +1282,29 @@ class BikeActivity : Activity() {
     private fun logRide() {
         val st = rideStats
         if (rideStart == 0L) rideStart = System.currentTimeMillis() - st.movingMs
+        val tr = rideTrack
         val ride = RideLog.Ride(rideStart, (st.movingMs / 60_000L).toInt(), st.topKmh, st.smooth,
-            st.maxLeanLeft, st.maxLeanRight, st.harshEvents)
-        Thread { RideLog.save(applicationContext, ride) }.start()
+            st.maxLeanLeft, st.maxLeanRight, st.harshEvents,
+            km = tr.meters / 1000.0, climb = tr.climb.toInt(), maxAlt = tr.maxAlt?.toInt(),
+            cornersL = tr.cornersLeft, cornersR = tr.cornersRight, hardestCorner = tr.hardestCornerDeg,
+            cornerLat = tr.hardestCorner?.lat, cornerLon = tr.hardestCorner?.lon,
+            best060 = tr.best060, best0100 = tr.best0100, brake = tr.hardestBrake,
+            nightPct = if (tr.movingMs > 0) (tr.nightMs * 100 / tr.movingMs).toInt() else 0,
+            lat = tr.start?.lat, lon = tr.start?.lon)
+        val pts = ArrayList(tr.points)
+        Thread { RideLog.save(applicationContext, ride, pts) }.start()
     }
 
-    /** Ride history on the bike: newest first, with Clear (tap twice). */
+    /** One ride's full report, over everything. */
+    private fun openReport(start: Long) {
+        val all = RideLog.all(this)
+        val ride = all.firstOrNull { it.start == start } ?: return
+        var v: View? = null
+        v = RideReport.build(this, ride, all) { root.removeView(v) }
+        root.addView(v, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    /** Ride history: totals on top, newest ride first; tap a ride for its report. Clear needs two taps. */
     private fun showRides() {
         val rides = RideLog.all(this).sortedByDescending { it.start }
         val fmt = java.text.SimpleDateFormat("EEE d MMM, HH:mm", java.util.Locale.getDefault())
@@ -1254,25 +1312,50 @@ class BikeActivity : Activity() {
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(28), dp(20), dp(24)) }
         list.addView(LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            addView(text(28f, bold = true).apply { text = "Rides" }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(text(30f, bold = true).apply { text = "Rides" }, LinearLayout.LayoutParams(0, -2, 1f))
             var armed = false
             if (rides.isNotEmpty()) addView(pill("Clear", Palette.RAISED, 15f, Palette.RED) {
                 if (!armed) { armed = true; Toast.makeText(context, "Tap Clear again to delete all rides", Toast.LENGTH_SHORT).show() }
                 else { RideLog.clear(context); root.removeView(overlay) }
             }, LinearLayout.LayoutParams(-2, dp(44)).apply { marginEnd = dp(8) })
             addView(pill("Done", Palette.SIGN, 15f, Palette.INK) { root.removeView(overlay) }, LinearLayout.LayoutParams(-2, dp(44)))
-        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
-        if (rides.isEmpty()) list.addView(text(16f, Palette.DIM, lines = 3).apply {
-            text = "No rides yet. Each ride is saved here when you stop after riding for a minute."
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+        if (rides.isEmpty()) list.addView(text(16f, Palette.DIM, lines = 4).apply {
+            text = "No rides yet. Tap Start ride on the dashboard, or start a route in Google Maps: the ride is recorded until you end it."
         })
+        else {
+            // totals and streaks
+            val now = java.util.Calendar.getInstance()
+            val month = rides.filter { java.util.Calendar.getInstance().apply { timeInMillis = it.start }.let { c -> c.get(java.util.Calendar.MONTH) == now.get(java.util.Calendar.MONTH) && c.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR) } }
+            val week = rides.count { System.currentTimeMillis() - it.start < 7 * 86_400_000L }
+            val longest = rides.maxOf { it.km }
+            fun tot(v: String, l: String) = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = rounded(Palette.CARD, 20)
+                setPadding(dp(14), dp(12), dp(14), dp(12))
+                addView(text(22f, bold = true, lines = 1).apply { text = v })
+                addView(text(12f, Palette.DIM, lines = 1).apply { text = l })
+            }
+            list.addView(LinearLayout(this).apply {
+                addView(tot("${month.sumOf { it.km }.toInt()} km", "This month"), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(tot("$week", "Rides this week"), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+                addView(tot("${longest.toInt()} km", "Longest ride"), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
+        }
         rides.forEach { r ->
-            list.addView(card().apply {
-                addView(text(15f, Palette.DIM).apply { text = fmt.format(java.util.Date(r.start)) })
-                addView(text(20f, bold = true, lines = 2).apply {
-                    text = "${r.minutes} min · ${r.topKmh} km/h top · smooth ${r.smooth}" +
-                        if (r.leanLeft + r.leanRight > 0) "\nlean ${r.leanLeft}° left · ${r.leanRight}° right" else ""
-                    setPadding(0, dp(4), 0, 0)
-                })
+            list.addView(card(vertical = false).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(text(14f, Palette.DIM).apply { text = fmt.format(java.util.Date(r.start)) })
+                    addView(text(20f, bold = true, lines = 1).apply {
+                        text = (if (r.km > 0) String.format(java.util.Locale.getDefault(), "%.1f km  ·  ", r.km) else "") + "${r.minutes} min  ·  ${r.topKmh} km/h"
+                        setPadding(0, dp(4), 0, 0)
+                    })
+                    if (r.leanLeft + r.leanRight > 0) addView(text(14f, Palette.DIM).apply { text = "lean ${r.leanLeft}° left  ·  ${r.leanRight}° right  ·  smooth ${r.smooth}" })
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(text(26f, Palette.DIM).apply { text = "›" })
+                onTap { openReport(r.start) }
             }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
         }
         overlay.addView(ScrollView(this).apply { addView(list) }, FrameLayout.LayoutParams(-1, -1))
@@ -1582,7 +1665,14 @@ class BikeActivity : Activity() {
         mapHolder.visibility = if (mapOnHome) View.VISIBLE else View.GONE
         navCard.visibility = if (mapOnHome) View.INVISIBLE else View.VISIBLE
         mapToggle.visibility = if (s.connected && s.projection != null) View.VISIBLE else View.GONE
-        viewToggle.visibility = View.GONE // single mode now
+        viewToggle.visibility = if (s.connected) View.VISIBLE else View.GONE
+        viewToggle.text = if (recording) "●  End ride" else "Start ride"
+        viewToggle.setTextColor(if (recording) Palette.RED else Palette.TEXT)
+        // Google Maps decides too: a route starting starts the ride, the route ending ends it
+        val navNow = s.nav != null
+        if (navNow && !hadNav) startRide(byNav = true)
+        if (!navNow && hadNav && rideByNav) endRide()
+        hadNav = navNow
         gaugeOverlay?.visibility = if (mapMode || !s.connected) View.GONE else View.VISIBLE // no gauges before a phone connects
         mapToggle.text = "Map"
         appStage.visibility = if (openPkg != null && !live) View.VISIBLE else View.GONE
@@ -1713,7 +1803,7 @@ class BikeActivity : Activity() {
         roadScene.speed = ((kmh ?: 0).toFloat() / profile.gaugeMax).coerceIn(0f, 1f)
         roadScene.measuredLean = BikeState.lean?.toFloat() ?: leanEst.lean.takeIf { leanEst.calibrated }
         showLean(BikeState.lean?.toFloat() ?: leanEst.lean.takeIf { leanEst.calibrated })
-        BikeState.lean?.let { rideStats.lean(it.toFloat()) } // a simulated lean counts like a measured one
+        BikeState.lean?.let { rideStats.lean(it.toFloat()); if (recording) rideTrack.lean(it.toFloat()) } // a simulated lean counts like a measured one
         speedView.setTextColor(if (kmh == null) Palette.DIM else Palette.TEXT) // dim 0 until GPS has a fix
         speedView.visibility = if (kmh == null && !landscape) View.GONE else View.VISIBLE
         railSpeed.text = kmh?.let { "$it km/h" } ?: ""

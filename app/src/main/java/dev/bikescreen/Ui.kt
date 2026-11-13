@@ -326,6 +326,8 @@ class MainActivity : Activity() {
             add(Manifest.permission.BLUETOOTH_ADVERTISE)
             // creating the private bike Wi-Fi
             add(if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_FINE_LOCATION) // the ride's route, distance and climb
+            add(Manifest.permission.ACCESS_COARSE_LOCATION) // Android asks for both together
         }
         if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
     }

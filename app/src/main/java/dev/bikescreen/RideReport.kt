@@ -1,0 +1,208 @@
+package dev.bikescreen
+
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.provider.MediaStore
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Toast
+import kotlin.math.cos
+
+/** BIKE phone: one ride, as a full report that can be shared as an image. */
+object RideReport {
+
+    /** The route, coloured by speed (green calm → amber → red fast), start and end dots, hardest corner. */
+    class RouteView(ctx: Context, private val pts: List<RideTrack.Pt>, private val corner: Pair<Double, Double>?, private val cornerDeg: Int) : View(ctx) {
+        private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+            strokeWidth = ctx.dp(5).toFloat()
+        }
+        private val glow = Paint(line).apply { strokeWidth = ctx.dp(12).toFloat(); color = 0x22FFFFFF }
+        private val dot = Paint(Paint.ANTI_ALIAS_FLAG)
+        private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Palette.INK; textSize = ctx.dp(13).toFloat(); typeface = android.graphics.Typeface.DEFAULT_BOLD
+            textAlign = Paint.Align.CENTER
+        }
+
+        override fun onDraw(c: Canvas) {
+            if (pts.size < 2) return
+            val pad = context.dp(44).toFloat() // room for the corner label above the line
+            // flat projection is fine at ride scale; squeeze longitude by cos(lat)
+            val k = cos(Math.toRadians(pts[0].lat))
+            val xs = pts.map { it.lon * k }; val ys = pts.map { it.lat }
+            val minX = xs.min(); val maxX = xs.max(); val minY = ys.min(); val maxY = ys.max()
+            val s = minOf((width - 2 * pad) / (maxX - minX).coerceAtLeast(1e-9), (height - 2 * pad) / (maxY - minY).coerceAtLeast(1e-9))
+            val ox = (width - (maxX - minX) * s) / 2; val oy = (height - (maxY - minY) * s) / 2
+            fun x(lon: Double) = (ox + (lon * k - minX) * s).toFloat()
+            fun y(lat: Double) = (height - oy - (lat - minY) * s).toFloat()
+            val path = Path().apply { moveTo(x(pts[0].lon), y(pts[0].lat)); pts.drop(1).forEach { lineTo(x(it.lon), y(it.lat)) } }
+            c.drawPath(path, glow)
+            val top = pts.maxOf { it.kmh }.coerceAtLeast(1)
+            for (i in 1 until pts.size) {
+                line.color = speedColor(pts[i].kmh.toFloat() / top)
+                c.drawLine(x(pts[i - 1].lon), y(pts[i - 1].lat), x(pts[i].lon), y(pts[i].lat), line)
+            }
+            val r = context.dp(7).toFloat()
+            dot.color = Palette.GREEN; c.drawCircle(x(pts[0].lon), y(pts[0].lat), r, dot)
+            dot.color = Palette.TEXT; c.drawCircle(x(pts.last().lon), y(pts.last().lat), r, dot)
+            corner?.let { (la, lo) ->
+                val cx = x(lo); val cy = y(la); val w = context.dp(22).toFloat()
+                dot.color = Palette.SIGN
+                c.drawRoundRect(cx - w, cy - w * 1.6f, cx + w, cy - w * 0.4f, w / 2, w / 2, dot)
+                c.drawCircle(cx, cy, r * 0.7f, dot)
+                c.drawText("$cornerDeg°", cx, cy - w * 0.75f, label)
+            }
+        }
+
+        private fun speedColor(f: Float): Int {
+            val ev = android.animation.ArgbEvaluator()
+            return if (f < 0.5f) ev.evaluate(f * 2, Palette.GREEN, Palette.AMBER) as Int
+            else ev.evaluate((f - 0.5f) * 2, Palette.AMBER, Palette.RED) as Int
+        }
+    }
+
+    private fun partOfDay(t: Long): String = when (java.util.Calendar.getInstance().apply { timeInMillis = t }.get(java.util.Calendar.HOUR_OF_DAY)) {
+        in 5..11 -> "Morning ride"; in 12..16 -> "Afternoon ride"; in 17..20 -> "Evening ride"; else -> "Night ride"
+    }
+
+    /** The report screen. [onClose] removes it. */
+    fun build(ctx: Context, ride: RideLog.Ride, all: List<RideLog.Ride>, onClose: () -> Unit): View {
+        val content = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Palette.BG)
+            setPadding(ctx.dp(20), ctx.dp(24), ctx.dp(20), ctx.dp(24))
+        }
+        val fmt = java.text.SimpleDateFormat("EEEE d MMMM, HH:mm", java.util.Locale.getDefault())
+        content.addView(ctx.text(30f, bold = true).apply { text = partOfDay(ride.start) })
+        content.addView(ctx.text(15f, Palette.DIM).apply { text = fmt.format(java.util.Date(ride.start)) })
+        val weather = ctx.text(15f, Palette.DIM).apply { text = ride.weather ?: ""; visibility = if (ride.weather != null) View.VISIBLE else View.GONE }
+        content.addView(weather)
+
+        // the map: the picture people share
+        val track = RideLog.track(ctx, ride.start)
+        if (track.size >= 2) {
+            val corner = if (ride.cornerLat != null && ride.cornerLon != null) ride.cornerLat to ride.cornerLon else null
+            content.addView(FrameLayout(ctx).apply {
+                background = ctx.rounded(Palette.CARD, 24)
+                addView(RouteView(ctx, track, corner, ride.hardestCorner), FrameLayout.LayoutParams(-1, -1))
+            }, LinearLayout.LayoutParams(-1, ctx.dp(260)).apply { topMargin = ctx.dp(16) })
+        }
+
+        // headline numbers, 2 per row
+        fun stat(value: String, label: String) = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ctx.rounded(Palette.CARD, 20)
+            setPadding(ctx.dp(16), ctx.dp(12), ctx.dp(16), ctx.dp(12))
+            addView(ctx.text(26f, bold = true, lines = 1).apply { text = value })
+            addView(ctx.text(13f, Palette.DIM, lines = 1).apply { text = label })
+        }
+        fun row(vararg v: View) = LinearLayout(ctx).apply {
+            v.forEachIndexed { i, s -> addView(s, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) marginStart = ctx.dp(10) }) }
+        }
+        fun f1(d: Double) = String.format(java.util.Locale.getDefault(), "%.1f", d)
+        val rows = listOfNotNull(
+            row(stat("${f1(ride.km)} km", "Distance"), stat("${ride.minutes} min", "Riding time")),
+            row(stat("${ride.avgKmh.toInt()} km/h", "Average"), stat("${ride.topKmh} km/h", "Top speed")),
+            if (ride.climb > 0 || ride.maxAlt != null)
+                row(stat("${ride.climb} m", "Climbed"), stat(ride.maxAlt?.let { "$it m" } ?: "—", "Highest point")) else null,
+        )
+        rows.forEach { content.addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ctx.dp(10) }) }
+
+        // lean: the bike-only number, as the hero
+        if (ride.leanLeft + ride.leanRight > 0) {
+            content.addView(LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                background = ctx.rounded(Palette.CARD, 24)
+                setPadding(ctx.dp(20), ctx.dp(16), ctx.dp(20), ctx.dp(16))
+                addView(ctx.text(13f, Palette.DIM).apply { text = "Max lean" })
+                addView(LinearLayout(ctx).apply {
+                    addView(ctx.text(44f, bold = true).apply { text = "${ride.leanLeft}°"; gravity = Gravity.START }, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(ctx.text(44f, bold = true).apply { text = "${ride.leanRight}°"; gravity = Gravity.END }, LinearLayout.LayoutParams(0, -2, 1f))
+                })
+                addView(LinearLayout(ctx).apply {
+                    addView(ctx.text(13f, Palette.DIM).apply { text = "left · ${ride.cornersL} corners" }, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(ctx.text(13f, Palette.DIM).apply { text = "right · ${ride.cornersR} corners"; gravity = Gravity.END }, LinearLayout.LayoutParams(0, -2, 1f))
+                })
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ctx.dp(10) })
+        }
+
+        // highlights: one line each, only what was measured
+        val per100 = if (ride.km >= 1) ride.harsh * 100 / ride.km else null
+        val smoother = all.filter { it.start != ride.start }.let { o -> if (o.size >= 3) o.count { it.smooth < ride.smooth } * 100 / o.size else null }
+        val lines = listOfNotNull(
+            "Smoothness" to "${ride.smooth}" + (smoother?.let { "  ·  smoother than $it% of your rides" } ?: ""),
+            ride.best060?.let { "0–60 km/h" to "${f1(it)} s" },
+            ride.best0100?.let { "0–100 km/h" to "${f1(it)} s" },
+            (ride.brake >= 5).takeIf { it }?.let { "Hardest stop" to "${f1(ride.brake / 3.6 / 9.81)} g" },
+            per100?.let { "Harsh moments" to "${ride.harsh}  ·  ${f1(it)} per 100 km" },
+            (ride.hardestCorner > 0).takeIf { it }?.let { "Hardest corner" to "${ride.hardestCorner}°" + if (track.size >= 2 && ride.cornerLat != null) "  ·  on the map" else "" },
+            (ride.nightPct > 0).takeIf { it }?.let { "After dark" to "${ride.nightPct}% of the ride" },
+        )
+        content.addView(LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ctx.rounded(Palette.CARD, 24)
+            setPadding(ctx.dp(20), ctx.dp(8), ctx.dp(20), ctx.dp(8))
+            lines.forEachIndexed { i, (k, v) ->
+                addView(LinearLayout(ctx).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(0, ctx.dp(12), 0, ctx.dp(12))
+                    addView(ctx.text(16f, Palette.DIM).apply { text = k }, LinearLayout.LayoutParams(-2, -2))
+                    addView(ctx.text(16f, bold = true, lines = 2).apply { text = v; gravity = Gravity.END }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ctx.dp(12) })
+                })
+                if (i < lines.size - 1) addView(View(ctx).apply { setBackgroundColor(Palette.HAIRLINE) }, LinearLayout.LayoutParams(-1, 1))
+            }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ctx.dp(10) })
+
+        // quiet brand line (shows on the shared image)
+        content.addView(ctx.text(13f, Palette.DIM).apply { text = "Recorded with Apex"; gravity = Gravity.CENTER; setPadding(0, ctx.dp(18), 0, 0) })
+
+        // fill in the weather once (online only), and remember it
+        if (ride.weather == null && ride.lat != null) Thread {
+            val wx = RideLog.fetchWeather(ride) ?: return@Thread
+            RideLog.save(ctx, ride.copy(weather = wx))
+            weather.post { weather.text = wx; weather.visibility = View.VISIBLE }
+        }.start()
+
+        val bar = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(ctx.dp(16), ctx.dp(12), ctx.dp(16), ctx.dp(12))
+            setBackgroundColor(Palette.BG)
+            addView(ctx.pill("Back", Palette.RAISED, 15f) { onClose() }, LinearLayout.LayoutParams(-2, ctx.dp(44)))
+            addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
+            addView(ctx.pill("Share", Palette.SIGN, 15f, Palette.INK) { share(ctx, content) }, LinearLayout.LayoutParams(-2, ctx.dp(44)))
+        }
+        return LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Palette.BG)
+            isClickable = true
+            addView(bar, LinearLayout.LayoutParams(-1, -2))
+            addView(ScrollView(ctx).apply { addView(content) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+    }
+
+    /** Draw the whole report (not just what's on screen) to a PNG in Pictures/Apex and open the share sheet. */
+    private fun share(ctx: Context, content: View) {
+        runCatching {
+            val bmp = Bitmap.createBitmap(content.width, content.height, Bitmap.Config.ARGB_8888)
+            content.draw(Canvas(bmp))
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "Apex ride ${System.currentTimeMillis()}.png")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Apex")
+            }
+            val uri = ctx.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)!!
+            ctx.contentResolver.openOutputStream(uri)!!.use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                type = "image/png"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }, "Share ride").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { Toast.makeText(ctx, "Couldn't make the image: ${it.message}", Toast.LENGTH_LONG).show() }
+    }
+}
