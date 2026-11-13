@@ -63,6 +63,33 @@ class BikeActivity : Activity() {
     private lateinit var turnChip: LinearLayout
     private lateinit var navImage: android.widget.ImageView
     private lateinit var cover: android.widget.ImageView
+    private lateinit var musicCard: LinearLayout
+    private var cardTint: Int? = null
+
+    /** Apple Music style: the card takes the cover's colour at the top, fading into graphite. */
+    private fun tintMusicCard(art: android.graphics.Bitmap?) {
+        // the cover's average colour, deepened so white text stays readable on it
+        val c = art?.let {
+            val px = android.graphics.Bitmap.createScaledBitmap(it, 1, 1, true).getPixel(0, 0)
+            val hsv = FloatArray(3).also { h -> android.graphics.Color.colorToHSV(px, h) }
+            hsv[1] = (hsv[1] * 1.3f).coerceAtMost(0.85f) // a little richer
+            hsv[2] = hsv[2].coerceIn(0.22f, 0.42f)      // never too bright for white text
+            android.graphics.Color.HSVToColor(hsv)
+        }
+        if (c == cardTint) return
+        val from = cardTint ?: Palette.CARD
+        cardTint = c
+        val to = c ?: Palette.CARD
+        android.animation.ValueAnimator.ofArgb(from, to).apply {
+            duration = 500
+            addUpdateListener { a ->
+                val top = a.animatedValue as Int
+                musicCard.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(top, Palette.CARD)).apply {
+                    cornerRadius = dp(22).toFloat()
+                }
+            }
+        }.start()
+    }
 
     /** Pairing QR ("bikescreen:<screen id>"), black on white so any camera reads it in sunlight. */
     private val pairQr: android.graphics.Bitmap? by lazy {
@@ -487,14 +514,15 @@ class BikeActivity : Activity() {
         }
 
         // Proper media control: title + artist on the left, real prev / play-pause / next on the right.
-        song = text(19f, Palette.TEXT, bold = true, lines = 1)
+        song = text(19f, Palette.TEXT, bold = true, lines = if (landscape) 2 else 1) // beside the big cover: room for two lines
         artist = text(14f, Palette.DIM, lines = 1)
         play = Icon(this, "play")
         // one accent only: yellow belongs to the turn sign, so the play key stays neutral
         play.apply { background = keyBg(Palette.RAISED, 30); tint = Palette.TEXT; setPadding(dp(15), dp(15), dp(15), dp(15)); onTap { send("PLAY") } }
         cover = android.widget.ImageView(this).apply {
             scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
-            background = rounded(Palette.RAISED, 10)
+            background = rounded(Palette.RAISED, if (landscape) 16 else 12)
+            elevation = dp(6).toFloat() // the cover lifts off the card
             outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
             clipToOutline = true
             visibility = View.GONE
@@ -502,7 +530,7 @@ class BikeActivity : Activity() {
         val titleBlock = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             // album cover beside the song, like every music player
-            addView(cover, LinearLayout.LayoutParams(dp(if (landscape) 64 else 52), dp(if (landscape) 64 else 52)).apply { marginEnd = dp(12) })
+            addView(cover, LinearLayout.LayoutParams(dp(if (landscape) 128 else 64), dp(if (landscape) 128 else 64)).apply { marginEnd = dp(if (landscape) 18 else 12) })
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(song); addView(artist)
@@ -519,6 +547,7 @@ class BikeActivity : Activity() {
         // (no volume rocker here: the bike phone's own volume buttons change the main phone's volume)
         // Landscape's narrow right column: song on top, buttons underneath. Portrait: one row.
         val nowPlaying = LinearLayout(this).apply {
+            musicCard = this
             orientation = if (landscape) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = keyBg(Palette.CARD, 22)
@@ -1656,6 +1685,7 @@ class BikeActivity : Activity() {
         val art = BikeState.icons[CoverArt.KEY]?.takeIf { !s.media?.getOrNull(1).isNullOrEmpty() }
         if (cover.tag !== art) { cover.setImageBitmap(art); cover.tag = art }
         cover.visibility = if (art != null) View.VISIBLE else View.GONE
+        tintMusicCard(art)
         artist.text = s.media?.getOrNull(2)?.ifEmpty { null } ?: " "
         play.kind = if (s.media?.getOrNull(3) == "1") "pause" else "play"
 
