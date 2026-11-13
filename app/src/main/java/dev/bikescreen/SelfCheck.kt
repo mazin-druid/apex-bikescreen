@@ -11,8 +11,21 @@ import java.net.Socket
 object SelfCheck {
     data class Result(val name: String, val ok: Boolean, val detail: String)
 
-    fun run(): List<Result> {
-        val out = ArrayList<Result>()
+    /** What the bike phone itself needs: Wi-Fi on, Location on (Wi-Fi Direct needs it), no battery limits. */
+    fun setup(ctx: android.content.Context): List<Result> {
+        val wifi = ctx.getSystemService(android.net.wifi.WifiManager::class.java)?.isWifiEnabled == true
+        val loc = ctx.getSystemService(android.location.LocationManager::class.java)?.isLocationEnabled == true
+        val batt = ctx.getSystemService(android.os.PowerManager::class.java)?.isIgnoringBatteryOptimizations(ctx.packageName) == true
+        return listOf(
+            Result("Wi-Fi on", wifi, if (wifi) "On" else "Turn on Wi-Fi on this phone (it doesn't need to join a network)."),
+            Result("Location on", loc, if (loc) "On" else "Turn on Location: Android needs it to start the bike Wi-Fi."),
+            Result("Battery unrestricted", batt, if (batt) "Apex can run with the screen locked"
+                else "Settings → Apps → Apex → Battery → Unrestricted, or the bike Wi-Fi may stop."),
+        )
+    }
+
+    fun run(ctx: android.content.Context): List<Result> {
+        val out = ArrayList<Result>(setup(ctx))
         val bt = BikeState.connected
         out += Result("Bluetooth link", bt,
             if (bt) "Connected to your main phone"

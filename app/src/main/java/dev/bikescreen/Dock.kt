@@ -652,6 +652,17 @@ class BikeActivity : Activity() {
         wakeBall()
     }
 
+    /** Tap anywhere outside the open menu closes it (the app stream underneath would eat the tap otherwise). */
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (dockOut && ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+            val r = android.graphics.Rect()
+            val inMenu = rail.getGlobalVisibleRect(r) && r.contains(ev.rawX.toInt(), ev.rawY.toInt())
+            val onBall = dockHandle.getGlobalVisibleRect(r) && r.contains(ev.rawX.toInt(), ev.rawY.toInt())
+            if (!inMenu && !onBall) { setDock(false); return true }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     private fun bumpDock() {
         main.removeCallbacks(tuckDock)
         if (dockOut) main.postDelayed(tuckDock, 6000)
@@ -1307,7 +1318,7 @@ class BikeActivity : Activity() {
             rows.removeAllViews()
             rows.addView(text(16f, Palette.DIM).apply { text = "Testing…" })
             Thread {
-                val results = SelfCheck.run()
+                val results = SelfCheck.run(this@BikeActivity)
                 main.post {
                     rows.removeAllViews()
                     results.forEach { r ->
@@ -1532,7 +1543,11 @@ class BikeActivity : Activity() {
             navDist.maxLines = 2
             navDist.textSize = 26f
             navDist.text = "Pair with your phone"
-            navInstruction.text = "Open Apex on your phone and scan this code."
+            // this phone not ready (Wi-Fi/Location off, battery limited)? say so first: pairing would fail anyway
+            val notReady = SelfCheck.setup(this).firstOrNull { !it.ok }
+            navInstruction.text = notReady?.let { "${it.detail}\nTap here to check everything." } ?: "Open Apex on your phone and scan this code."
+            navCard.setOnClickListener(if (notReady != null) View.OnClickListener { showSelfCheck() } else null)
+            navCard.isClickable = notReady != null
             pairQr?.let { navImage.setImageBitmap(it); navImage.visibility = View.VISIBLE }
         } else {
             // the road scene is the backdrop; text sits in its sky over a soft shade so it always reads
