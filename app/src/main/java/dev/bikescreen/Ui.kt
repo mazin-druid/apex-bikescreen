@@ -911,6 +911,7 @@ class MainActivity : Activity() {
             } // end: lists only redraw when something changed
 
             linkToggle.text = if (MainState.running) "Stop Apex" else "Start Apex"
+            linkToggle.setTextColor(if (MainState.running) Palette.RED else Palette.DIM)
             nearbyHeader.visibility = if (nearbyBox.childCount == 0) View.GONE else View.VISIBLE
             steps.forEach { it.refresh() }
             val required = steps.filter { !it.optional }
