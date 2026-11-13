@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -11,8 +13,28 @@ android {
         applicationId = "dev.bikescreen"
         minSdk = 31 // Android 12+
         targetSdk = 36
-        versionCode = 50
-        versionName = "0.49.0"
+        versionCode = 51
+        versionName = "0.50.0"
+    }
+
+    // Release signing key lives OUTSIDE the repo (never commit it): ~/.android-keys/apex/keystore.properties
+    // holds storeFile, storePassword, keyAlias, keyPassword. Without it, release builds come out unsigned.
+    val keyProps = File(System.getProperty("user.home"), ".android-keys/apex/keystore.properties")
+        .takeIf { it.exists() }?.let { f -> Properties().apply { f.inputStream().use { load(it) } } }
+    signingConfigs {
+        if (keyProps != null) create("release") {
+            storeFile = file(keyProps.getProperty("storeFile"))
+            storePassword = keyProps.getProperty("storePassword")
+            keyAlias = keyProps.getProperty("keyAlias")
+            keyPassword = keyProps.getProperty("keyPassword")
+        }
+    }
+    buildTypes {
+        release {
+            // no shrinking: the screen helper is launched from this APK by class name (app_process)
+            isMinifyEnabled = false
+            if (keyProps != null) signingConfig = signingConfigs.getByName("release")
+        }
     }
 
     buildFeatures {
@@ -29,10 +51,8 @@ android {
 kotlin {
     compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 }
-// Only dependency: Shizuku (Apache-2.0), which starts the projection helper with shell rights.
-
-// APK file name carries the version: BikeScreen-v0.2.0-debug.apk / -release.apk
-base { archivesName.set("BikeScreen-v${android.defaultConfig.versionName}") }
+// APK file name carries the version: Apex-v0.50.0-debug.apk / -release.apk
+base { archivesName.set("Apex-v${android.defaultConfig.versionName}") }
 
 dependencies {
     // in-app adb: pair with this phone's own wireless debugging and start the helper (no Shizuku app)
