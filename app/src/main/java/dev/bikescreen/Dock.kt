@@ -257,7 +257,7 @@ class BikeActivity : Activity() {
         preferFastestRefresh()
         window.navigationBarColor = Palette.BG
         AppStore.init(this)
-        turnsMode = getSharedPreferences("bikescreen", MODE_PRIVATE).getBoolean("turnsMode", false)
+        turnsMode = true // Vibe (animated road) removed: Turns is the clearer glance while riding
         mapMode = false // Map now opens Google Maps full screen (see mapToggle); the old half-screen map is gone
         profile = RideProfile.of(getSharedPreferences("bikescreen", MODE_PRIVATE).getString("rideProfile", null))
         rideStats = RideStats(profile.harshAccel, profile.harshBrake)
@@ -1582,7 +1582,7 @@ class BikeActivity : Activity() {
         mapHolder.visibility = if (mapOnHome) View.VISIBLE else View.GONE
         navCard.visibility = if (mapOnHome) View.INVISIBLE else View.VISIBLE
         mapToggle.visibility = if (s.connected && s.projection != null) View.VISIBLE else View.GONE
-        viewToggle.visibility = if (s.connected) View.VISIBLE else View.GONE
+        viewToggle.visibility = View.GONE // single mode now
         gaugeOverlay?.visibility = if (mapMode || !s.connected) View.GONE else View.VISIBLE // no gauges before a phone connects
         mapToggle.text = "Map"
         appStage.visibility = if (openPkg != null && !live) View.VISIBLE else View.GONE
@@ -1629,8 +1629,7 @@ class BikeActivity : Activity() {
             pairQr?.let { navImage.setImageBitmap(it); navImage.visibility = View.VISIBLE }
         } else {
             // the road scene is the backdrop; text sits in its sky over a soft shade so it always reads
-            navCard.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(0xB3000000.toInt(), 0x66000000, 0x00000000, 0x00000000))
+            navCard.background = null // plain graphite panel (the sky shade was for the old road scene)
             // on the live map the scene is covered: hide it (it stops drawing, saving battery) and the
             // gauge overlay with it, so nothing sits on top of the map
             roadScene.visibility = if (mapMode || turnsMode) View.GONE else View.VISIBLE
@@ -1644,6 +1643,7 @@ class BikeActivity : Activity() {
                 navDist.maxLines = 1
                 navDist.textSize = 34f
                 navDist.text = "Ready to ride"
+                navDist.gravity = Gravity.CENTER // nothing beside it: centre it
                 navInstruction.text = ""
             } else {
                 val parsed = Maneuver.parse(nav.getOrElse(1) { "" }, nav.getOrElse(2) { "" })
@@ -1651,6 +1651,7 @@ class BikeActivity : Activity() {
                 val sent = nav.getOrNull(3)?.let { runCatching { Maneuver.Kind.valueOf(it) }.getOrNull() }
                 val step = if (parsed.kind == Maneuver.Kind.NONE && sent != null) parsed.copy(kind = sent) else parsed
                 animateTurn(step)
+                navDist.gravity = if (landscape) Gravity.START else Gravity.CENTER
                 // Vibe: the road bends and the roadside chevron shows the way; Turns: a big arrow
                 // Turns: Google Maps' own arrow picture when we have it (right in every language)
                 val mapsArrow = BikeState.icons[NavArrow.KEY]
