@@ -16,7 +16,7 @@ object SelfCheck {
         val bt = BikeState.connected
         out += Result("Bluetooth link", bt,
             if (bt) "Connected to your main phone"
-            else "Not connected. Open BikeScreen on the main phone. If it keeps failing, forget the bike there and pair again.")
+            else "Not connected. Open Apex on the main phone. If it keeps failing, forget the bike there and pair again.")
 
         val wifiProblem = BikeState.wifiProblem
         val myIp = runCatching {

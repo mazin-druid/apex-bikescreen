@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="touch_service_label">BikeScreen touch control</string>
-    <string name="touch_service_description">Lets you tap, swipe and go back on this phone from your bike screen, and lets you hold a volume button for 3 seconds to take the phone back while riding. BikeScreen does not read what is on your screen.</string>
+    <string name="touch_service_label">Apex touch control</string>
+    <string name="touch_service_description">Lets you tap, swipe and go back on this phone from your bike screen, and lets you hold a volume button for 3 seconds to take the phone back while riding. Apex does not read what is on your screen.</string>
 </resources>

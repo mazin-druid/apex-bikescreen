@@ -39,5 +39,7 @@ dependencies {
     implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
     implementation("com.github.MuntashirAkon:sun-security-android:1.1") // self-signed cert for adb TLS
     implementation("org.lsposed.hiddenapibypass:hiddenapibypass:6.1") // pairing needs the platform Conscrypt
+    implementation("com.google.zxing:core:3.5.3") // bike draws its pairing QR
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0") // main scans it, no camera permission
     testImplementation("junit:junit:4.13.2")
 }

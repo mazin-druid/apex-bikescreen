@@ -211,6 +211,7 @@ class MainLinkService : Service() {
         MainState.nearby[s.id] = s
         // redraw only when something visible changed, not on every radio packet
         if (before == null || before.name != s.name || s.seenAt - before.seenAt > 2000) MainState.changed()
+        if (gatt == null && s.id == MainState.pairId) { MainState.pairId = null; saved.pause(s.id, false); connect(s) }
         if (gatt == null && s.id in saved.all() && s.id !in saved.paused()) connect(s)
     }
 

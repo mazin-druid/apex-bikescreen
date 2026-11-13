@@ -64,7 +64,7 @@ object BikeWifi {
                     WifiP2pManager.BUSY -> BUSY
                     WifiP2pManager.P2P_UNSUPPORTED -> "This phone can't host a Wi-Fi network for the main phone"
                     // ColorOS / OneUI refuse while the app is battery-restricted or Location is off
-                    else -> "Couldn't start the bike Wi-Fi. Turn on Location, set BikeScreen's battery to Unrestricted, then tap to retry"
+                    else -> "Couldn't start the bike Wi-Fi. Turn on Location, set Apex's battery to Unrestricted, then tap to retry"
                 })
             })
         }

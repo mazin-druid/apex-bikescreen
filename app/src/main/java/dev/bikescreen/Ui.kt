@@ -48,7 +48,7 @@ internal object Palette {
     const val RAISED = 0xFF2C2C2E.toInt() // buttons, pressed
     const val TEXT = 0xFFF5F5F7.toInt()
     const val DIM = 0xFF98989D.toInt()
-    const val SIGN = 0xFFFFC629.toInt()   // road-marking yellow, the accent
+    const val SIGN = 0xFFFFB020.toInt()   // Apex amber: dashboard light at night, the one accent
     const val INK = 0xFF000000.toInt()    // text on the yellow
     const val GREEN = 0xFF30D158.toInt()
     const val RED = 0xFFFF453A.toInt()
@@ -274,7 +274,7 @@ internal class Icon(ctx: Context, kind: String) : View(ctx) {
 
 /** A dashed road-marking line: the seam between the dock and the stage. */
 internal class LaneLine(ctx: Context, private val vertical: Boolean) : View(ctx) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x66FFC629 }
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x66FFB020 }
 
     override fun onDraw(c: Canvas) {
         val thick = if (vertical) width.toFloat() else height.toFloat()
@@ -404,7 +404,7 @@ class MainActivity : Activity() {
             onTap { choose(role) }
         }
         setContentView(page {
-            addView(text(32f, bold = true).apply { text = "BikeScreen" })
+            addView(text(32f, bold = true).apply { text = "Apex" })
             addView(text(16f, Palette.DIM).apply { text = "Which phone is this?"; setPadding(0, dp(4), 0, dp(20)) })
             addView(choice("Main phone", "Stays in your pocket. Shares music, Maps and calls.", Palette.SIGN, "main"), wrap())
             addView(choice("Bike screen", "Mounted on the handlebar. Shows everything big.", Palette.GREEN, "bike"), wrap())
@@ -516,12 +516,12 @@ class MainActivity : Activity() {
                     ProjectionHost.heal() // the helper switches it on for us
                     Toast.makeText(this, "Turning Touch control on…", Toast.LENGTH_SHORT).show()
                 } else {
-                    Toast.makeText(this, "Open Installed apps → BikeScreen touch control → On", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Open Installed apps → Apex touch control → On", Toast.LENGTH_LONG).show()
                     startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 }
             },
             // Mirror needs the panel on, so "dark" = backlight to minimum, which needs this permission.
-            Step("Dark while riding", "Lets BikeScreen turn this phone's brightness right down while its apps are on the bike.", {
+            Step("Dark while riding", "Lets Apex turn this phone's brightness right down while its apps are on the bike.", {
                 Dim.allowed(this)
             }, optional = SelfAdb.isPaired(this)) {
                 if (ProjectionHost.running && !MirrorService.running) ProjectionHost.heal()
@@ -529,11 +529,11 @@ class MainActivity : Activity() {
             },
             // One-time pairing with this phone's own Wireless debugging: then apps run on a hidden
             // display and this phone's screen can be truly off while riding. No Shizuku app.
-            Step("Screen fully off (advanced)", "Optional, saves the most battery: pair once with Wireless debugging (Developer options). Without it, BikeScreen dims this phone instead.", {
+            Step("Screen fully off (advanced)", "Optional, saves the most battery: pair once with Wireless debugging (Developer options). Without it, Apex dims this phone instead.", {
                 SelfAdb.isPaired(this)
             }, optional = true, live = {
                 if (SelfAdb.isPaired(this)) "Paired"
-                else "Tap Fix, then Pair device with pairing code, and type the code into BikeScreen's notification."
+                else "Tap Fix, then Pair device with pairing code, and type the code into Apex's notification."
             }) {
                 SelfAdb.askForCode(this)
                 SelfAdb.openWirelessDebugging(this)
@@ -588,10 +588,10 @@ class MainActivity : Activity() {
         }
 
         val home = page {
-            addView(text(32f, bold = true).apply { text = "BikeScreen" })
+            addView(text(32f, bold = true).apply { text = "Apex" })
             addView(text(16f, Palette.DIM).apply { text = "Main phone"; setPadding(0, dp(4), 0, 0) })
 
-            addView(heading("Your bike screen"))
+            addView(heading("Your bike"))
             addView(savedBox, wrap(0))
             addView(homeSetupCard, wrap().apply { topMargin = dp(10) })
 
@@ -621,7 +621,7 @@ class MainActivity : Activity() {
         val setup = page {
             addView(text(32f, bold = true).apply { text = "Setup" })
             addView(text(16f, Palette.DIM, lines = 2).apply {
-                text = "Everything BikeScreen needs on this phone"; setPadding(0, dp(4), 0, dp(14))
+                text = "Everything Apex needs on this phone"; setPadding(0, dp(4), 0, dp(14))
             })
             addView(card().apply {
                 // one line when everything's done; tap it to see (or hide) the finished steps
@@ -649,7 +649,7 @@ class MainActivity : Activity() {
                 addView(text(14f, Palette.TEXT, lines = 30).apply {
                     text = guideText(g); setPadding(0, dp(10), 0, dp(4))
                 }, wrap(0))
-                if (g === mine) addView(pill("Open BikeScreen's App info", Palette.RAISED, 15f) {
+                if (g === mine) addView(pill("Open Apex's App info", Palette.RAISED, 15f) {
                     PhoneTips.openAppInfo(this@MainActivity)
                 }, wrap(0).apply { topMargin = dp(10) })
             }
@@ -683,7 +683,7 @@ class MainActivity : Activity() {
         val guide = page {
             addView(text(32f, bold = true).apply { text = "Phone guide" })
             addView(text(16f, Palette.DIM, lines = 2).apply {
-                text = "Settings each brand needs so BikeScreen keeps running"; setPadding(0, dp(4), 0, dp(14))
+                text = "Settings each brand needs so Apex keeps running"; setPadding(0, dp(4), 0, dp(14))
             })
             addView(search, wrap(0))
             guideCards.forEach { (_, v) -> addView(v, wrap().apply { topMargin = dp(10) }) }
@@ -703,8 +703,9 @@ class MainActivity : Activity() {
             mainTab = i
             pages.forEachIndexed { j, v -> v.visibility = if (j == i) View.VISIBLE else View.GONE }
             tabs.forEachIndexed { j, t ->
-                t.setTextColor(if (j == i) Palette.INK else Palette.DIM)
-                t.background = if (j == i) rounded(Palette.SIGN, 24) else null // the selected tab is the one yellow thing
+                // quiet selection (graphite pill, white text): amber is kept for the one action that matters
+                t.setTextColor(if (j == i) Palette.TEXT else Palette.DIM)
+                t.background = if (j == i) rounded(Palette.RAISED, 24) else null
             }
             if (i != 2) (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
                 .hideSoftInputFromWindow(search.windowToken, 0)
@@ -753,7 +754,13 @@ class MainActivity : Activity() {
             savedBox.removeAllViews()
             if (pairs.isEmpty()) {
                 savedBox.addView(card().apply {
-                    addView(text(17f, lines = 3).apply { text = "Not paired yet. Pick your bike screen from Nearby." })
+                    addView(text(22f, bold = true).apply { text = "Pair your bike" })
+                    addView(text(15f, Palette.DIM, lines = 3).apply {
+                        text = "Open Apex on the bike phone and scan the code it shows. Or pick it under Nearby."
+                        setPadding(0, dp(4), 0, 0)
+                    })
+                    addView(pill("Scan the bike's code", Palette.SIGN, 17f, Palette.INK) { scanBike() },
+                        LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(14) })
                 }, wrap())
             }
             pairs.forEach { (id, entry) ->
@@ -790,7 +797,7 @@ class MainActivity : Activity() {
                             pill("Connect", Palette.SIGN, 17f, Palette.INK) {
                                 when {
                                     !MainState.running -> continueAs("main").also { startLink() }
-                                    !inRange(id) -> Toast.makeText(context, "${entry.name} isn't in range. Open BikeScreen on it.", Toast.LENGTH_LONG).show()
+                                    !inRange(id) -> Toast.makeText(context, "${entry.name} isn't in range. Open Apex on it.", Toast.LENGTH_LONG).show()
                                     else -> MainState.connect?.invoke(id)
                                 }
                                 refreshUi?.invoke()
@@ -832,7 +839,7 @@ class MainActivity : Activity() {
                 nearbyBox.addView(card().apply {
                     addView(text(17f, bold = true).apply { text = "No bike screens found" })
                     addView(text(14f, Palette.DIM, lines = 3).apply {
-                        text = "On the handlebar phone, open BikeScreen and choose Bike screen. Keep it within a few metres."
+                        text = "On the handlebar phone, open Apex and choose Bike screen. Keep it within a few metres."
                     })
                 }, wrap())
             }
@@ -885,6 +892,31 @@ class MainActivity : Activity() {
     }
 
     /** The link runs whenever this is the main phone and Bluetooth permission is granted. */
+    /** Scan the bike's QR (Google's scanner: no camera permission), then connect to exactly that bike. */
+    private fun scanBike() {
+        com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(this,
+            com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions.Builder()
+                .setBarcodeFormats(com.google.mlkit.vision.barcode.common.Barcode.FORMAT_QR_CODE).build())
+            .startScan()
+            .addOnSuccessListener { code ->
+                val id = code.rawValue?.removePrefix("bikescreen:")
+                    ?.takeIf { code.rawValue!!.startsWith("bikescreen:") && it.matches(Regex("[0-9a-f]{${Protocol.ID_BYTES * 2}}")) }
+                if (id == null) {
+                    Toast.makeText(this, "That isn't a Apex code. Scan the one on the bike phone.", Toast.LENGTH_LONG).show()
+                    return@addOnSuccessListener
+                }
+                MainState.pairId = id
+                if (!MainState.running) { continueAs("main"); startLink() }
+                else if (MainState.nearby.containsKey(id)) { MainState.pairId = null; MainState.connect?.invoke(id) }
+                Toast.makeText(this, "Found your bike. Connecting… accept the pairing prompt if one appears.", Toast.LENGTH_LONG).show()
+                refreshUi?.invoke()
+            }
+            .addOnFailureListener {
+                // no Google Play services (e.g. Huawei): Nearby still works
+                Toast.makeText(this, "Can't open the scanner on this phone. Pick your bike under Nearby.", Toast.LENGTH_LONG).show()
+            }
+    }
+
     private fun startLink() {
         if (!MainState.running && bluetoothReady("main")) {
             startForegroundService(Intent(this, MainLinkService::class.java))

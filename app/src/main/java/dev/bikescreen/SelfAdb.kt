@@ -189,7 +189,7 @@ object SelfAdb {
             .addRemoteInput(RemoteInput.Builder(KEY_CODE).setLabel("6-digit code").build()).build()
         nm.notify(NOTE_ID, android.app.Notification.Builder(ctx, CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-            .setContentTitle("Pair BikeScreen with this phone")
+            .setContentTitle("Pair Apex with this phone")
             .setContentText(message)
             .setStyle(android.app.Notification.BigTextStyle().bigText(message))
             .addAction(action)

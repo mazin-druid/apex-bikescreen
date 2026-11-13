@@ -62,6 +62,22 @@ class BikeActivity : Activity() {
     private lateinit var stageCell: FrameLayout
     private lateinit var turnChip: LinearLayout
     private lateinit var navImage: android.widget.ImageView
+
+    /** Pairing QR ("bikescreen:<screen id>"), black on white so any camera reads it in sunlight. */
+    private val pairQr: android.graphics.Bitmap? by lazy {
+        val id = getSharedPreferences("bikescreen", MODE_PRIVATE).getString("screenId", null) ?: return@lazy null
+        runCatching {
+            val m = com.google.zxing.qrcode.QRCodeWriter()
+                .encode("bikescreen:$id", com.google.zxing.BarcodeFormat.QR_CODE, 0, 0)
+            val q = 2 // quiet zone, in modules
+            val n = m.width + 2 * q
+            android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888).apply {
+                eraseColor(android.graphics.Color.WHITE)
+                for (y in 0 until m.height) for (x in 0 until m.width)
+                    if (m[x, y]) setPixel(x + q, y + q, android.graphics.Color.BLACK)
+            }.let { android.graphics.Bitmap.createScaledBitmap(it, n * 10, n * 10, false) } // crisp, not blurred
+        }.getOrNull()
+    }
     private lateinit var viewToggle: TextView
     private lateinit var chipArrow: Icon
     private lateinit var chipText: TextView
@@ -378,7 +394,7 @@ class BikeActivity : Activity() {
             setOnClickListener {
                 if (!BikeState.connected) { // not connected: show the Wi-Fi details, for joining by hand
                     BikeWifi.saved(context)?.let { (name, pass) ->
-                        Toast.makeText(context, "Bike Wi-Fi: $name\nPassword: $pass\n(BikeScreen joins it by itself once the phones are connected)", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, "Bike Wi-Fi: $name\nPassword: $pass\n(Apex joins it by itself once the phones are connected)", Toast.LENGTH_LONG).show()
                     }
                     return@setOnClickListener
                 }
@@ -571,9 +587,9 @@ class BikeActivity : Activity() {
         }
     }
 
-    private fun batteryPill(label: String) = text(13f, Palette.DIM, bold = true).apply {
-        background = rounded(Palette.CARD, 11)
-        setPadding(dp(10), dp(5), dp(10), dp(5))
+    // plain status-bar text, no chips: the number carries the meaning
+    private fun batteryPill(label: String) = text(14f, Palette.DIM, bold = true).apply {
+        setPadding(dp(6), dp(5), dp(6), dp(5))
     }
 
     /** Battery reads amber under 35%, red under 15% — the number carries the warning. */
@@ -767,7 +783,7 @@ class BikeActivity : Activity() {
                 setPadding(dp(18), dp(10), dp(18), dp(10))
             }, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
             addView(pill("Exit", Palette.CARD, 15f, Palette.DIM) {
-                Toast.makeText(this@BikeActivity, "Hold Exit to leave BikeScreen", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@BikeActivity, "Hold Exit to leave Apex", Toast.LENGTH_SHORT).show()
             }.apply {
                 setPadding(dp(18), dp(10), dp(18), dp(10))
                 setOnLongClickListener { exit(); true }
@@ -1048,7 +1064,7 @@ class BikeActivity : Activity() {
             addView(chipArrow, LinearLayout.LayoutParams(dp(30), dp(30)))
             addView(chipText, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
         }
-        mapToggle = pill("Map", Palette.INK, 14f, Palette.SIGN) { openApp(PhoneListener.MAPS) }.apply {
+        mapToggle = pill("Map", Palette.GLASS, 14f, Palette.SIGN) { openApp(PhoneListener.MAPS) }.apply {
             setPadding(dp(16), dp(8), dp(16), dp(8))
             elevation = dp(4).toFloat()
         }
@@ -1478,11 +1494,12 @@ class BikeActivity : Activity() {
         mapHolder.visibility = if (mapOnHome) View.VISIBLE else View.GONE
         navCard.visibility = if (mapOnHome) View.INVISIBLE else View.VISIBLE
         mapToggle.visibility = if (s.connected && s.projection != null) View.VISIBLE else View.GONE
-        gaugeOverlay?.visibility = if (mapMode) View.GONE else View.VISIBLE
+        viewToggle.visibility = if (s.connected) View.VISIBLE else View.GONE
+        gaugeOverlay?.visibility = if (mapMode || !s.connected) View.GONE else View.VISIBLE // no gauges before a phone connects
         mapToggle.text = "Map"
         appStage.visibility = if (openPkg != null && !live) View.VISIBLE else View.GONE
         appStageNote.text = if (s.projection == null)
-            "Your phone isn't sharing its apps yet.\nOn the main phone, tap the BikeScreen notification and choose Start."
+            "Your phone isn't sharing its apps yet.\nOn the main phone, tap the Apex notification and choose Start."
         else screen.note
 
         // status row
@@ -1490,8 +1507,8 @@ class BikeActivity : Activity() {
         linkDot.text = when {
             !s.connected -> "○ Not connected" // the big heading says what to do
             wifiBad -> "⚠ Bike Wi-Fi: tap to fix"
-            s.wifiProblem == null -> "● Connected · Wi-Fi starting…"
-            else -> "● Connected"
+            s.wifiProblem == null -> "● Wi-Fi starting…"
+            else -> "●" // all good: just the green light
         }
         linkDot.setTextColor(if (s.connected && !wifiBad) Palette.GREEN else Palette.AMBER)
         val mb = s.mainBattery
@@ -1513,9 +1530,10 @@ class BikeActivity : Activity() {
             navArrow.visibility = View.GONE
             navDist.setTextColor(Palette.TEXT); navInstruction.setTextColor(Palette.DIM)
             navDist.maxLines = 2
-            navDist.textSize = 30f
-            navDist.text = "Waiting for your phone"
-            navInstruction.text = "Open BikeScreen on your main phone and tap Connect."
+            navDist.textSize = 26f
+            navDist.text = "Pair with your phone"
+            navInstruction.text = "Open Apex on your phone and scan this code."
+            pairQr?.let { navImage.setImageBitmap(it); navImage.visibility = View.VISIBLE }
         } else {
             // the road scene is the backdrop; text sits in its sky over a soft shade so it always reads
             navCard.background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
@@ -1529,6 +1547,7 @@ class BikeActivity : Activity() {
             if (nav == null) {
                 clearTurn()
                 navArrow.visibility = View.GONE
+                navImage.visibility = View.GONE // was the pairing code
                 navDist.maxLines = 1
                 navDist.textSize = 34f
                 navDist.text = "Ready to ride"

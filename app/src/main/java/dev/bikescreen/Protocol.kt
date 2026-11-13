@@ -101,6 +101,8 @@ object MainState {
     val nearby = LinkedHashMap<String, Screen>()
     var connectedId: String? = null
     var connectingId: String? = null
+    /** Screen id scanned from the bike's QR: connect to it as soon as it's heard. */
+    var pairId: String? = null
     var uiVisible = false
 
     // set by MainLinkService while it runs
@@ -172,7 +174,7 @@ fun Context.serviceNotification(text: String): Notification {
     )
     return Notification.Builder(this, "link")
         .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
-        .setContentTitle("BikeScreen")
+        .setContentTitle("Apex")
         .setContentText(text)
         .setContentIntent(open)
         .setOngoing(true)
