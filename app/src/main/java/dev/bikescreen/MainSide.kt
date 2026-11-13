@@ -568,6 +568,7 @@ class PhoneListener : NotificationListenerService() {
                 c.packageName
             )
         )
+        CoverArt.send(m)
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification) {

@@ -62,6 +62,7 @@ class BikeActivity : Activity() {
     private lateinit var stageCell: FrameLayout
     private lateinit var turnChip: LinearLayout
     private lateinit var navImage: android.widget.ImageView
+    private lateinit var cover: android.widget.ImageView
 
     /** Pairing QR ("bikescreen:<screen id>"), black on white so any camera reads it in sunlight. */
     private val pairQr: android.graphics.Bitmap? by lazy {
@@ -456,6 +457,18 @@ class BikeActivity : Activity() {
         navImage = android.widget.ImageView(this).apply {
             scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
             visibility = View.GONE
+            // soft corners on the picture (QR tile, Maps' arrow) to match the panels
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(v: View, o: android.graphics.Outline) {
+                    val d = (v as android.widget.ImageView).drawable ?: return o.setRect(0, 0, v.width, v.height)
+                    // the drawn picture's box inside the view (FIT_CENTER), rounded
+                    val k = minOf(v.width.toFloat() / d.intrinsicWidth, v.height.toFloat() / d.intrinsicHeight)
+                    val w = (d.intrinsicWidth * k).toInt(); val h = (d.intrinsicHeight * k).toInt()
+                    val l = (v.width - w) / 2; val t = (v.height - h) / 2
+                    o.setRoundRect(l, t, l + w, t + h, dp(16).toFloat())
+                }
+            }
+            clipToOutline = true
         }
         navCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -479,9 +492,21 @@ class BikeActivity : Activity() {
         play = Icon(this, "play")
         // one accent only: yellow belongs to the turn sign, so the play key stays neutral
         play.apply { background = keyBg(Palette.RAISED, 30); tint = Palette.TEXT; setPadding(dp(15), dp(15), dp(15), dp(15)); onTap { send("PLAY") } }
+        cover = android.widget.ImageView(this).apply {
+            scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+            background = rounded(Palette.RAISED, 10)
+            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+            clipToOutline = true
+            visibility = View.GONE
+        }
         val titleBlock = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            addView(song); addView(artist)
+            gravity = Gravity.CENTER_VERTICAL
+            // album cover beside the song, like every music player
+            addView(cover, LinearLayout.LayoutParams(dp(if (landscape) 64 else 52), dp(if (landscape) 64 else 52)).apply { marginEnd = dp(12) })
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(song); addView(artist)
+            }, LinearLayout.LayoutParams(0, -2, 1f))
             onTap { BikeState.media?.getOrNull(4)?.takeIf { it.isNotEmpty() }?.let { openApp(it) } }
         }
         val controls = LinearLayout(this).apply {
@@ -499,7 +524,9 @@ class BikeActivity : Activity() {
             background = keyBg(Palette.CARD, 22)
             if (landscape) {
                 setPadding(dp(16), dp(12), dp(16), dp(12))
-                addView(titleBlock, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+                setPadding(dp(20), dp(18), dp(20), dp(18))
+                addView(titleBlock, LinearLayout.LayoutParams(-1, -2))
+                addView(View(context), LinearLayout.LayoutParams(-1, 0, 1f)) // song on top, buttons at the bottom
                 addView(controls, LinearLayout.LayoutParams(-1, -2))
             } else {
                 setPadding(dp(16), dp(6), dp(8), dp(6))
@@ -513,6 +540,12 @@ class BikeActivity : Activity() {
         pinnedStrip = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
         val hero = buildTopCell() // the live map or the road sign — the thing you ride by
+        // one rounded graphite panel in every mode: the road clips to its corners, Turns sits on graphite
+        hero.background = rounded(Palette.CARD, 24)
+        hero.outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, dp(24).toFloat())
+        }
+        hero.clipToOutline = true
         // gauge with the number (and km/h) centred inside it
         fun cluster(size: Int) = FrameLayout(this).apply {
             addView(gauge, FrameLayout.LayoutParams(-1, -1))
@@ -564,8 +597,8 @@ class BikeActivity : Activity() {
                 addView(hero, LinearLayout.LayoutParams(0, -1, 1.7f).apply { rightMargin = dp(12) })
                 addView(LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    addView(nowPlaying, LinearLayout.LayoutParams(-1, mediaHeight).apply { bottomMargin = dp(10) })
+                    // top-aligned with the hero: music fills the column, apps underneath
+                    addView(nowPlaying, LinearLayout.LayoutParams(-1, 0, 1f).apply { bottomMargin = dp(10) })
                     addView(dockWithGrabber(), LinearLayout.LayoutParams(-1, -2))
                 }, LinearLayout.LayoutParams(0, -1, 1f))
             }
@@ -1368,9 +1401,24 @@ class BikeActivity : Activity() {
     private var turnsMode = false
 
     /** Turns: one centred column (big arrow, huge distance, street) below the pills. Vibe: the sign row. */
+    private var navLayoutKey = ""
     private fun applyNavLayout() {
         val text = navDist.parent as LinearLayout
-        if (turnsMode) {
+        // pairing screen (QR) uses the same calm layout as Turns
+        val centred = turnsMode || !BikeState.connected
+        navLayoutKey = "$centred"
+        if (centred && landscape) {
+            // wide and short: big picture left, words right, both centred top-to-bottom
+            navCard.orientation = LinearLayout.HORIZONTAL
+            navCard.gravity = Gravity.CENTER_VERTICAL
+            navCard.setPadding(dp(28), dp(56), dp(28), dp(20)) // clear of the pills
+            val big = LinearLayout.LayoutParams(dp(170), dp(170))
+            navArrow.layoutParams = big
+            navImage.layoutParams = LinearLayout.LayoutParams(dp(170), dp(170))
+            text.layoutParams = LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(28) }
+            text.gravity = Gravity.CENTER_VERTICAL
+            navDist.gravity = Gravity.START; navInstruction.gravity = Gravity.START
+        } else if (centred) {
             navCard.orientation = LinearLayout.VERTICAL
             navCard.gravity = Gravity.CENTER_HORIZONTAL
             navCard.setPadding(dp(20), dp(72), dp(20), dp(16)) // clear of the Vibe / Map pills
@@ -1534,6 +1582,7 @@ class BikeActivity : Activity() {
         if (PowerMode.chosen != PowerMode.Mode.AUTO) batteryBike.text = "${batteryBike.text} · ${PowerMode.chosen.label}"
 
         // the road sign
+        if (navLayoutKey != "${turnsMode || !s.connected}") applyNavLayout() // pairing ↔ connected changes the layout
         if (!s.connected) {
             clearTurn()
             navCard.background = keyBg(Palette.RAISED, 22)
@@ -1604,6 +1653,9 @@ class BikeActivity : Activity() {
         }
 
         song.text = s.media?.getOrNull(1)?.ifEmpty { null } ?: "Nothing playing"
+        val art = BikeState.icons[CoverArt.KEY]?.takeIf { !s.media?.getOrNull(1).isNullOrEmpty() }
+        if (cover.tag !== art) { cover.setImageBitmap(art); cover.tag = art }
+        cover.visibility = if (art != null) View.VISIBLE else View.GONE
         artist.text = s.media?.getOrNull(2)?.ifEmpty { null } ?: " "
         play.kind = if (s.media?.getOrNull(3) == "1") "pause" else "play"
 

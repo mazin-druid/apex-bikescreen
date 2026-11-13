@@ -48,7 +48,7 @@ object AppStore {
             "I" -> {
                 val part = AppMessages.parseIconPart(p) ?: return true
                 val png = assembler.add(part) ?: return true
-                if (part.pkg != NavArrow.KEY) File(dir, "${part.pkg}.png").writeBytes(png) // the nav arrow is live-only
+                if (!part.pkg.startsWith("#")) File(dir, "${part.pkg}.png").writeBytes(png) // the nav arrow is live-only
                 BitmapFactory.decodeByteArray(png, 0, png.size)?.let {
                     BikeState.icons[part.pkg] = it
                     BikeState.changed()

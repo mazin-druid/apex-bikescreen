@@ -29,7 +29,7 @@ object AppSource {
             parts.forEachIndexed { n, d -> msgs += AppMessages.iconPart(pkg, n, parts.size, d) }
         }
         // replace the old app list, but keep the turn arrow's slices (they go out alongside)
-        MainState.bulk.removeAll { !it.startsWith("I|${NavArrow.KEY}|") }
+        MainState.bulk.removeAll { !it.startsWith("I|#") } // keep live pictures (nav arrow, cover)
         MainState.bulk.addAll(msgs)
         MainState.kick?.invoke()
     }
