@@ -183,8 +183,62 @@ object RideReport {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Palette.BG)
             isClickable = true
+            elevation = ctx.dp(40).toFloat() // above the main app's floating tab bar
+            // clear of the status and gesture bars on the main phone (the bike runs full screen: no-op there)
+            setOnApplyWindowInsetsListener { v, ins ->
+                val b = ins.getInsets(android.view.WindowInsets.Type.systemBars())
+                v.setPadding(0, b.top, 0, b.bottom); ins
+            }
+            // added on top of a laid-out screen, it gets no insets unless it asks once attached
+            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) = v.requestApplyInsets()
+                override fun onViewDetachedFromWindow(v: View) = Unit
+            })
             addView(bar, LinearLayout.LayoutParams(-1, -2))
             addView(ScrollView(ctx).apply { addView(content) }, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+    }
+
+    /** Ride history under a header: totals and streaks, then newest ride first; tap one to [open] it. */
+    fun fillList(ctx: Context, list: LinearLayout, rides: List<RideLog.Ride>, open: (Long) -> Unit) {
+        val fmt = java.text.SimpleDateFormat("EEE d MMM, HH:mm", java.util.Locale.getDefault())
+        if (rides.isEmpty()) list.addView(ctx.text(16f, Palette.DIM, lines = 4).apply {
+            text = "No rides yet. Tap Start ride on the dashboard, or start a route in Google Maps: the ride is recorded until you end it."
+        })
+        else {
+            // totals and streaks
+            val now = java.util.Calendar.getInstance()
+            val month = rides.filter { java.util.Calendar.getInstance().apply { timeInMillis = it.start }.let { c -> c.get(java.util.Calendar.MONTH) == now.get(java.util.Calendar.MONTH) && c.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR) } }
+            val week = rides.count { System.currentTimeMillis() - it.start < 7 * 86_400_000L }
+            val longest = rides.maxOf { it.km }
+            fun tot(v: String, l: String) = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                background = ctx.rounded(Palette.CARD, 20)
+                setPadding(ctx.dp(14), ctx.dp(12), ctx.dp(14), ctx.dp(12))
+                addView(ctx.text(22f, bold = true, lines = 1).apply { text = v })
+                addView(ctx.text(12f, Palette.DIM, lines = 1).apply { text = l })
+            }
+            list.addView(LinearLayout(ctx).apply {
+                addView(tot("${month.sumOf { it.km }.toInt()} km", "This month"), LinearLayout.LayoutParams(0, -2, 1f))
+                addView(tot("$week", "Rides this week"), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ctx.dp(8) })
+                addView(tot("${longest.toInt()} km", "Longest ride"), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ctx.dp(8) })
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ctx.dp(16) })
+        }
+        rides.forEach { r ->
+            list.addView(ctx.card(vertical = false).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(LinearLayout(context).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(ctx.text(14f, Palette.DIM).apply { text = fmt.format(java.util.Date(r.start)) })
+                    addView(ctx.text(20f, bold = true, lines = 1).apply {
+                        text = (if (r.km > 0) String.format(java.util.Locale.getDefault(), "%.1f km  ·  ", r.km) else "") + "${r.minutes} min  ·  ${r.topKmh} km/h"
+                        setPadding(0, ctx.dp(4), 0, 0)
+                    })
+                    if (r.leanLeft + r.leanRight > 0) addView(ctx.text(14f, Palette.DIM).apply { text = "lean ${r.leanLeft}° left  ·  ${r.leanRight}° right  ·  smooth ${r.smooth}" })
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(ctx.text(26f, Palette.DIM).apply { text = "›" })
+                onTap { open(r.start) }
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ctx.dp(10) })
         }
     }
 

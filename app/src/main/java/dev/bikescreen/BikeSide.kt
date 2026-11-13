@@ -42,6 +42,8 @@ class BikeLinkService : Service() {
     private var phone: BluetoothDevice? = null // the connected main phone
     private var payload = 20
     private val outbox = ArrayDeque<String>()
+    /** Ride slices for the main phone: sent only when no button press is waiting. */
+    private val rideBox = ArrayDeque<String>()
     private var inFlight = false // one notification at a time
     private var advertising = false
 
@@ -68,6 +70,7 @@ class BikeLinkService : Service() {
         }
         registerReceiver(btState, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
         BikeState.restartWifi = { if (BikeState.connected) { BikeWifi.stop(); startWifi() } }
+        BikeState.syncRides = { handler.post { syncRides() } }
         if (bt.adapter?.isEnabled == true) openServer() else status("Turn on Bluetooth")
     }
 
@@ -81,6 +84,7 @@ class BikeLinkService : Service() {
         server?.close()
         server = null
         BikeState.send = null
+        BikeState.syncRides = null
         BikeState.connected = false
         BikeState.status = "Stopped"
         BikeState.changed()
@@ -186,6 +190,7 @@ class BikeLinkService : Service() {
                     BikeState.connected = true
                     status("Connected")
                     BikeState.send?.invoke("APPS") // refresh the main phone's app list every connection
+                    syncRides() // and hand over any rides it hasn't got
                     // start the private Wi-Fi and hand its details to the main phone (like a car unit)
                     startWifi()
                     pump()
@@ -215,6 +220,9 @@ class BikeLinkService : Service() {
         ) {
             if (responseNeeded) server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
             val msg = value?.toString(Charsets.UTF_8) ?: return
+            // "A|<start>": the main phone saved that ride (only then is it off the to-send list)
+            if (msg.startsWith("Y|")) { handler.post { syncRides() }; return } // Sync tapped on the main phone
+            if (msg.startsWith("A|")) { msg.substring(2).toLongOrNull()?.let { a -> handler.post { if (a > syncedUpTo) syncedUpTo = a } }; return }
             if (characteristic.uuid == Protocol.STATE && msg.isNotEmpty()) handler.post { if (!AppStore.handle(msg)) BikeState.apply(msg) }
         }
 
@@ -232,6 +240,7 @@ class BikeLinkService : Service() {
         phone = null
         inFlight = false
         outbox.clear()
+        rideBox.clear() // unsent rides go again next connection
         BikeState.connected = false
         BikeState.call = null // don't leave a stale call screen up
         BikeState.speed = null // nor a speed from before the link dropped
@@ -241,13 +250,29 @@ class BikeLinkService : Service() {
 
     private val unstick = Runnable { inFlight = false; pump() }
 
+    private var syncedUpTo: Long
+        get() = getSharedPreferences("bikescreen", MODE_PRIVATE).getLong("ridesAcked", 0)
+        set(v) { getSharedPreferences("bikescreen", MODE_PRIVATE).edit().putLong("ridesAcked", v).apply() }
+
+    /** Queue every ride newer than the last one the main phone got, as "R|start|i|n|base64" slices. */
+    private fun syncRides() {
+        if (phone == null || rideBox.isNotEmpty()) return
+        val slice = payload - 32 // room for "R|<start>|i|n|"
+        if (slice < 40) { handler.postDelayed({ syncRides() }, 3000); return } // MTU not agreed yet: try again shortly
+        RideLog.all(this).filter { it.start > syncedUpTo }.sortedBy { it.start }.forEach { r ->
+            val parts = IconChunks.split(RideLog.pack(this, r), slice)
+            parts.forEachIndexed { i, d -> rideBox.add("R|${r.start}|$i|${parts.size}|$d") }
+        }
+        pump()
+    }
+
     /** Send the next button press to the main phone. */
     @Suppress("DEPRECATION")
     private fun pump() {
         val s = server ?: return
         val d = phone ?: return
         if (inFlight) return
-        val cmd = outbox.removeFirstOrNull() ?: return
+        val cmd = outbox.removeFirstOrNull() ?: rideBox.removeFirstOrNull() ?: return
         val bytes = Protocol.fit(cmd, payload)
         inFlight = if (Build.VERSION.SDK_INT >= 33) {
             s.notifyCharacteristicChanged(d, commandChar, false, bytes) == BluetoothStatusCodes.SUCCESS

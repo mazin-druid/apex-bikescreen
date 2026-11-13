@@ -28,33 +28,55 @@ object RideLog {
     private fun JSONObject.optD(k: String) = if (has(k)) getDouble(k) else null
     private fun JSONObject.optI(k: String) = if (has(k)) getInt(k) else null
 
-    fun all(ctx: Context): List<Ride> = runCatching {
-        file(ctx).readLines().mapNotNull { line ->
-            runCatching {
-                val j = JSONObject(line)
-                Ride(j.getLong("start"), j.getInt("min"), j.getInt("top"), j.getInt("smooth"),
-                    j.optInt("leanL"), j.optInt("leanR"), j.optInt("harsh"),
-                    j.optDouble("km", 0.0), j.optInt("climb"), j.optI("maxAlt"),
-                    j.optInt("cL"), j.optInt("cR"), j.optInt("cMax"), j.optD("cLat"), j.optD("cLon"),
-                    j.optD("b60"), j.optD("b100"), j.optDouble("brake", 0.0), j.optInt("night"),
-                    j.optD("lat"), j.optD("lon"), j.optString("wx").ifEmpty { null })
-            }.getOrNull()
+    fun decode(line: String): Ride? = runCatching {
+        val j = JSONObject(line)
+        Ride(j.getLong("start"), j.getInt("min"), j.getInt("top"), j.getInt("smooth"),
+            j.optInt("leanL"), j.optInt("leanR"), j.optInt("harsh"),
+            j.optDouble("km", 0.0), j.optInt("climb"), j.optI("maxAlt"),
+            j.optInt("cL"), j.optInt("cR"), j.optInt("cMax"), j.optD("cLat"), j.optD("cLon"),
+            j.optD("b60"), j.optD("b100"), j.optDouble("brake", 0.0), j.optInt("night"),
+            j.optD("lat"), j.optD("lon"), j.optString("wx").ifEmpty { null })
+    }.getOrNull()
+
+    fun encode(x: Ride): String =
+        JSONObject().put("start", x.start).put("min", x.minutes).put("top", x.topKmh).put("smooth", x.smooth)
+            .put("leanL", x.leanLeft).put("leanR", x.leanRight).put("harsh", x.harsh)
+            .put("km", x.km).put("climb", x.climb).putOpt("maxAlt", x.maxAlt)
+            .put("cL", x.cornersL).put("cR", x.cornersR).put("cMax", x.hardestCorner)
+            .putOpt("cLat", x.cornerLat).putOpt("cLon", x.cornerLon)
+            .putOpt("b60", x.best060).putOpt("b100", x.best0100).put("brake", x.brake).put("night", x.nightPct)
+            .putOpt("lat", x.lat).putOpt("lon", x.lon).putOpt("wx", x.weather).toString()
+
+    fun all(ctx: Context): List<Ride> = runCatching { file(ctx).readLines().mapNotNull { decode(it) } }.getOrDefault(emptyList())
+
+    /**
+     * One ride for the trip to the main phone over Bluetooth: its stats line, then the route
+     * thinned to at most 400 points (plenty for the map), rounded to ~1 m.
+     */
+    fun pack(ctx: Context, r: Ride): ByteArray {
+        val t = track(ctx, r.start)
+        val step = (t.size + 399) / 400
+        val thin = t.filterIndexed { i, _ -> step <= 1 || i % step == 0 || i == t.size - 1 }
+        return (encode(r) + "\n" + thin.joinToString("\n") { "%.5f,%.5f,%d".format(java.util.Locale.US, it.lat, it.lon, it.kmh) })
+            .toByteArray()
+    }
+
+    /** The main phone's side of [pack]: save the ride and its route there too. */
+    fun unpack(ctx: Context, bytes: ByteArray): Ride? {
+        val lines = String(bytes).split('\n')
+        val r = decode(lines.firstOrNull() ?: return null) ?: return null
+        val pts = lines.drop(1).mapNotNull { l ->
+            l.split(',').takeIf { it.size == 3 }?.let { runCatching { RideTrack.Pt(it[0].toDouble(), it[1].toDouble(), it[2].toInt()) }.getOrNull() }
         }
-    }.getOrDefault(emptyList())
+        save(ctx, r, pts)
+        return r
+    }
 
     /** Add this ride, or update it (same start time). Keeps the last 200 rides and their routes. */
     fun save(ctx: Context, r: Ride, track: List<RideTrack.Pt>? = null) {
         val rides = (all(ctx).filter { it.start != r.start } + r).sortedBy { it.start }
         rides.dropLast(200).forEach { trackFile(ctx, it.start).delete() }
-        file(ctx).writeText(rides.takeLast(200).joinToString("\n") { x ->
-            JSONObject().put("start", x.start).put("min", x.minutes).put("top", x.topKmh).put("smooth", x.smooth)
-                .put("leanL", x.leanLeft).put("leanR", x.leanRight).put("harsh", x.harsh)
-                .put("km", x.km).put("climb", x.climb).putOpt("maxAlt", x.maxAlt)
-                .put("cL", x.cornersL).put("cR", x.cornersR).put("cMax", x.hardestCorner)
-                .putOpt("cLat", x.cornerLat).putOpt("cLon", x.cornerLon)
-                .putOpt("b60", x.best060).putOpt("b100", x.best0100).put("brake", x.brake).put("night", x.nightPct)
-                .putOpt("lat", x.lat).putOpt("lon", x.lon).putOpt("wx", x.weather).toString()
-        })
+        file(ctx).writeText(rides.takeLast(200).joinToString("\n") { encode(it) })
         if (track != null) trackFile(ctx, r.start).writeText(track.joinToString("\n") { "${it.lat},${it.lon},${it.kmh}" })
     }
 

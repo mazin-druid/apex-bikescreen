@@ -1292,7 +1292,7 @@ class BikeActivity : Activity() {
             nightPct = if (tr.movingMs > 0) (tr.nightMs * 100 / tr.movingMs).toInt() else 0,
             lat = tr.start?.lat, lon = tr.start?.lon)
         val pts = ArrayList(tr.points)
-        Thread { RideLog.save(applicationContext, ride, pts) }.start()
+        Thread { RideLog.save(applicationContext, ride, pts); BikeState.syncRides?.invoke() }.start()
     }
 
     /** One ride's full report, over everything. */
@@ -1307,7 +1307,6 @@ class BikeActivity : Activity() {
     /** Ride history: totals on top, newest ride first; tap a ride for its report. Clear needs two taps. */
     private fun showRides() {
         val rides = RideLog.all(this).sortedByDescending { it.start }
-        val fmt = java.text.SimpleDateFormat("EEE d MMM, HH:mm", java.util.Locale.getDefault())
         val overlay = FrameLayout(this).apply { setBackgroundColor(Palette.BG); isClickable = true } // its own screen
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(28), dp(20), dp(24)) }
         list.addView(LinearLayout(this).apply {
@@ -1318,46 +1317,13 @@ class BikeActivity : Activity() {
                 if (!armed) { armed = true; Toast.makeText(context, "Tap Clear again to delete all rides", Toast.LENGTH_SHORT).show() }
                 else { RideLog.clear(context); root.removeView(overlay) }
             }, LinearLayout.LayoutParams(-2, dp(44)).apply { marginEnd = dp(8) })
+            addView(pill("Sync", Palette.RAISED, 15f) {
+                if (!BikeState.connected) Toast.makeText(context, "Connect your phone first", Toast.LENGTH_SHORT).show()
+                else { BikeState.syncRides?.invoke(); Toast.makeText(context, "Sending rides to your phone…", Toast.LENGTH_SHORT).show() }
+            }, LinearLayout.LayoutParams(-2, dp(44)).apply { marginEnd = dp(8) })
             addView(pill("Done", Palette.SIGN, 15f, Palette.INK) { root.removeView(overlay) }, LinearLayout.LayoutParams(-2, dp(44)))
         }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
-        if (rides.isEmpty()) list.addView(text(16f, Palette.DIM, lines = 4).apply {
-            text = "No rides yet. Tap Start ride on the dashboard, or start a route in Google Maps: the ride is recorded until you end it."
-        })
-        else {
-            // totals and streaks
-            val now = java.util.Calendar.getInstance()
-            val month = rides.filter { java.util.Calendar.getInstance().apply { timeInMillis = it.start }.let { c -> c.get(java.util.Calendar.MONTH) == now.get(java.util.Calendar.MONTH) && c.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR) } }
-            val week = rides.count { System.currentTimeMillis() - it.start < 7 * 86_400_000L }
-            val longest = rides.maxOf { it.km }
-            fun tot(v: String, l: String) = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                background = rounded(Palette.CARD, 20)
-                setPadding(dp(14), dp(12), dp(14), dp(12))
-                addView(text(22f, bold = true, lines = 1).apply { text = v })
-                addView(text(12f, Palette.DIM, lines = 1).apply { text = l })
-            }
-            list.addView(LinearLayout(this).apply {
-                addView(tot("${month.sumOf { it.km }.toInt()} km", "This month"), LinearLayout.LayoutParams(0, -2, 1f))
-                addView(tot("$week", "Rides this week"), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
-                addView(tot("${longest.toInt()} km", "Longest ride"), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(8) })
-            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
-        }
-        rides.forEach { r ->
-            list.addView(card(vertical = false).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                addView(LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    addView(text(14f, Palette.DIM).apply { text = fmt.format(java.util.Date(r.start)) })
-                    addView(text(20f, bold = true, lines = 1).apply {
-                        text = (if (r.km > 0) String.format(java.util.Locale.getDefault(), "%.1f km  ·  ", r.km) else "") + "${r.minutes} min  ·  ${r.topKmh} km/h"
-                        setPadding(0, dp(4), 0, 0)
-                    })
-                    if (r.leanLeft + r.leanRight > 0) addView(text(14f, Palette.DIM).apply { text = "lean ${r.leanLeft}° left  ·  ${r.leanRight}° right  ·  smooth ${r.smooth}" })
-                }, LinearLayout.LayoutParams(0, -2, 1f))
-                addView(text(26f, Palette.DIM).apply { text = "›" })
-                onTap { openReport(r.start) }
-            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
-        }
+        RideReport.fillList(this, list, rides) { openReport(it) }
         overlay.addView(ScrollView(this).apply { addView(list) }, FrameLayout.LayoutParams(-1, -1))
         root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
     }

@@ -299,6 +299,7 @@ class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("bikescreen", MODE_PRIVATE) }
     private val saved by lazy { Saved(this) }
     private val handler = Handler(Looper.getMainLooper())
+    private var ridesFill: (() -> Unit)? = null
     private var refreshUi: (() -> Unit)? = null
     private var onPicker = false
     private var lastMainSig = ""
@@ -692,9 +693,47 @@ class MainActivity : Activity() {
             addView(noMatch, wrap(0))
         }
 
-        val pages = listOf(home, setup, guide)
+        // Rides: recorded on the bike, synced here over Bluetooth, viewed and shared from this phone
+        val ridesList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val ridesPage = page {
+            addView(LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                addView(text(32f, bold = true).apply { text = "Rides" }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(pill("Sync", Palette.RAISED, 15f) {
+                    if (MainState.connectedId == null) Toast.makeText(context, "Connect to your bike first", Toast.LENGTH_SHORT).show()
+                    else {
+                        MainState.publish("Y|${System.currentTimeMillis()}") // ask the bike for anything new
+                        Toast.makeText(context, "Getting rides from your bike…", Toast.LENGTH_SHORT).show()
+                    }
+                }, LinearLayout.LayoutParams(-2, dp(44)))
+            })
+            addView(text(16f, Palette.DIM, lines = 2).apply {
+                text = "Recorded on your bike. Tap a ride to see it and share it."; setPadding(0, dp(4), 0, dp(14))
+            })
+            addView(ridesList, wrap(0))
+        }
+        var mainRoot: FrameLayout? = null
+        var shownRides = -1
+        fun fillRides() {
+            val all = RideLog.all(this).sortedByDescending { it.start }
+            if (all.size == shownRides) return
+            shownRides = all.size
+            ridesList.removeAllViews()
+            if (all.isEmpty()) ridesList.addView(text(16f, Palette.DIM, lines = 4).apply {
+                text = "No rides yet. On the bike, tap Start ride or start a route in Google Maps. When the ride ends it appears here."
+            })
+            else RideReport.fillList(this, ridesList, all) { start ->
+                val ride = all.firstOrNull { it.start == start } ?: return@fillList
+                var v: View? = null
+                v = RideReport.build(this, ride, all) { mainRoot?.removeView(v) }
+                mainRoot?.addView(v, FrameLayout.LayoutParams(-1, -1))
+            }
+        }
+        ridesFill = { fillRides() }
+
+        val pages = listOf(home, setup, guide, ridesPage)
         val content = FrameLayout(this).apply { pages.forEach { addView(it, FrameLayout.LayoutParams(-1, -1)) } }
-        val tabLabels = listOf("Home", "Setup", "Guide")
+        val tabLabels = listOf("Home", "Setup", "Guide", "Rides")
         val tabs = tabLabels.map { label ->
             text(15f, Palette.DIM, bold = true).apply {
                 text = label; gravity = Gravity.CENTER
@@ -709,6 +748,7 @@ class MainActivity : Activity() {
                 t.setTextColor(if (j == i) Palette.TEXT else Palette.DIM)
                 t.background = if (j == i) rounded(Palette.RAISED, 24) else null
             }
+            if (i == 3) fillRides()
             if (i != 2) (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
                 .hideSoftInputFromWindow(search.windowToken, 0)
         }
@@ -722,6 +762,7 @@ class MainActivity : Activity() {
         // the bar floats over the content, clear of the phone's own gesture bar
         val barLp = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(20), 0, dp(20), dp(12)) }
         setContentView(FrameLayout(this).apply {
+            mainRoot = this
             setBackgroundColor(Palette.BG)
             addView(content, FrameLayout.LayoutParams(-1, -1))
             addView(bar, barLp)
@@ -737,6 +778,7 @@ class MainActivity : Activity() {
         setupBadge = { left -> tabs[1].text = if (left > 0) "Setup  $left" else "Setup" }
 
         refreshUi = {
+            if (mainTab == 3) ridesFill?.invoke() // a ride just arrived from the bike
             val now = SystemClock.elapsedRealtime()
             val pairs = saved.all()
             val paused = saved.paused()

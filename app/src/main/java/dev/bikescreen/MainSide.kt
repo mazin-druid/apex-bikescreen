@@ -330,12 +330,30 @@ class MainLinkService : Service() {
         val cmd = value.toString(Charsets.UTF_8)
         handler.post { lastBikeSeen = SystemClock.elapsedRealtime() } // anything from the bike proves it's alive
         if (cmd == "PING") return
+        if (cmd.startsWith("R|")) { rideSlice(cmd); return }
         if (cmd.startsWith("H|")) {
             val p = cmd.split('|')
             if (p.size >= 3) handler.post { MainWifi.join(this, p[1], p[2]) { handler.post { ProjectionHost.advertise() } } }
             return
         }
         if (cmd in Protocol.COMMANDS || AppMessages.parseOpen(cmd) != null) handler.post { Commands.run(this, cmd) }
+    }
+
+    private val rides = IconChunks.Assembler()
+
+    /** A ride from the bike, slice by slice; saved here once whole (viewed and shared from this phone). */
+    private fun rideSlice(cmd: String) {
+        val p = cmd.split('|')
+        if (p.size < 5) return
+        val part = AppMessages.IconPart(p[1], p[2].toIntOrNull() ?: return, p[3].toIntOrNull() ?: return, p[4])
+        val bytes = rides.add(part) ?: return
+        Thread {
+            val r = RideLog.unpack(this, bytes) ?: return@Thread
+            handler.post {
+                MainState.publish("A|${r.start}") // receipt: the bike stops resending it
+                MainState.changed() // the Rides tab refreshes
+            }
+        }.start()
     }
 
     /** Ask for button presses. The link is encrypted, so the first time this triggers pairing. */

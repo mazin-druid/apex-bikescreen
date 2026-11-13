@@ -141,6 +141,8 @@ object BikeState {
     val catalog = AppCatalog()
     val icons = HashMap<String, Bitmap>()
     var send: ((String) -> Unit)? = null
+    /** Send rides the main phone doesn't have yet (they're viewed and shared from there). */
+    var syncRides: (() -> Unit)? = null
     val listeners = mutableSetOf<() -> Unit>()
 
     fun apply(msg: String) {
