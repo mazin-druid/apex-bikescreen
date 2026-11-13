@@ -74,6 +74,12 @@ class MainLinkService : Service() {
 
     override fun onBind(intent: Intent?) = null
 
+    /** "Stop" in the notification: disconnect, give the phone its screen back, and go. */
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == STOP_ACTION) { ProjectionHost.screen(true); stopSelf(); return START_NOT_STICKY }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
     override fun onCreate() {
         super.onCreate()
         // Only claim the location type when allowed — claiming it without permission crashes the service.

@@ -567,7 +567,8 @@ class MainActivity : Activity() {
             onTap {
                 val svc = Intent(this@MainActivity, MainLinkService::class.java)
                 when {
-                    MainState.running -> stopService(svc)
+                    // Stop Apex: disconnect, screen back on, close the app (nothing keeps running)
+                    MainState.running -> { ProjectionHost.screen(true); stopService(svc); finishAndRemoveTask() }
                     bluetoothReady("main") -> startForegroundService(svc)
                     else -> continueAs("main")
                 }
@@ -909,7 +910,7 @@ class MainActivity : Activity() {
             }
             } // end: lists only redraw when something changed
 
-            linkToggle.text = if (MainState.running) "Turn off link" else "Turn on link"
+            linkToggle.text = if (MainState.running) "Stop Apex" else "Start Apex"
             nearbyHeader.visibility = if (nearbyBox.childCount == 0) View.GONE else View.VISIBLE
             steps.forEach { it.refresh() }
             val required = steps.filter { !it.optional }

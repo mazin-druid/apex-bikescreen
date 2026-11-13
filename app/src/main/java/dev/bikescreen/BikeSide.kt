@@ -57,6 +57,12 @@ class BikeLinkService : Service() {
 
     override fun onBind(intent: Intent?) = null
 
+    /** "Stop" in the notification: drop the link and the bike Wi-Fi, and leave the dashboard. */
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == STOP_ACTION) { BikeState.exit?.invoke(); stopSelf(); return START_NOT_STICKY }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
     override fun onCreate() {
         super.onCreate()
         startForeground(2, serviceNotification("Starting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)

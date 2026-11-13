@@ -143,6 +143,8 @@ object BikeState {
     var send: ((String) -> Unit)? = null
     /** Send rides the main phone doesn't have yet (they're viewed and shared from there). */
     var syncRides: (() -> Unit)? = null
+    /** Close the dashboard (set while it's open), saving a ride in progress. */
+    var exit: (() -> Unit)? = null
     val listeners = mutableSetOf<() -> Unit>()
 
     fun apply(msg: String) {
@@ -167,6 +169,8 @@ object BikeState {
     fun changed() = listeners.toList().forEach { it() }
 }
 
+const val STOP_ACTION = "dev.bikescreen.STOP"
+
 /** The small always-on notification both background services need. */
 fun Context.serviceNotification(text: String): Notification {
     val nm = getSystemService(NotificationManager::class.java)
@@ -174,11 +178,16 @@ fun Context.serviceNotification(text: String): Notification {
     val open = PendingIntent.getActivity(
         this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
     )
-    return Notification.Builder(this, "link")
+    val b = Notification.Builder(this, "link")
         .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
         .setContentTitle("Apex")
         .setContentText(text)
         .setContentIntent(open)
         .setOngoing(true)
-        .build()
+    // "Stop": the way out from anywhere (sent to whichever link service posted this)
+    if (this is android.app.Service) {
+        val stop = PendingIntent.getService(this, 1, Intent(this, javaClass).setAction(STOP_ACTION), PendingIntent.FLAG_IMMUTABLE)
+        b.addAction(Notification.Action.Builder(null, "Stop", stop).build())
+    }
+    return b.build()
 }

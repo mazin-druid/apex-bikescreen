@@ -331,6 +331,7 @@ class BikeActivity : Activity() {
 
     override fun onStart() {
         super.onStart()
+        BikeState.exit = { exit() }
         BikeState.listeners.add(render)
         registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         window.insetsController?.apply {
@@ -500,7 +501,8 @@ class BikeActivity : Activity() {
             setPadding(dp(16), dp(10), dp(16), dp(4))
             onTap { showControls() }
             addView(clock, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(14) })
-            addView(linkDot, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(linkDot, LinearLayout.LayoutParams(-2, -2)) // its own width: the rest of the bar opens Control Center
+            addView(View(context), LinearLayout.LayoutParams(0, 1, 1f))
             addView(batteryPhone, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
             addView(batteryBike, LinearLayout.LayoutParams(-2, -2))
         }
@@ -1373,9 +1375,9 @@ class BikeActivity : Activity() {
         val moonSub = sub(if (BikeState.phoneDark) "Off" else "On")
         ccMoon = moon; ccMoonSub = moonSub
         val modeSub = sub(PowerMode.chosen.label)
-        val grid = android.widget.GridLayout(this).apply { columnCount = 2 }
+        val grid = android.widget.GridLayout(this).apply { columnCount = if (landscape) 3 else 2 } // landscape is short: 3 across
         fun cell(v: View) = android.widget.GridLayout.LayoutParams(
-            android.widget.GridLayout.spec(android.widget.GridLayout.UNDEFINED, 1f),
+            android.widget.GridLayout.spec(android.widget.GridLayout.UNDEFINED), // rows: their own height, never stretched
             android.widget.GridLayout.spec(android.widget.GridLayout.UNDEFINED, 1f)).apply {
             width = 0; val m = dp(5); setMargins(m, m, m, m)
         }.also { grid.addView(v, it) }
@@ -1388,6 +1390,7 @@ class BikeActivity : Activity() {
         cell(tile(Icon(this, "turn_arrive").apply { tint = Palette.TEXT }, "Rides", sub("History")) { hideControls(); showRides() })
         cell(tile(Icon(this, "turn_uturn").apply { tint = Palette.TEXT }, "Level lean", sub("Bike upright and still")) { levelLean() })
         cell(tile(Icon(this, "turn_arrive").apply { tint = Palette.TEXT }, "Check connection", sub("Test every link")) { hideControls(); showSelfCheck() })
+        cell(tile(Icon(this, "back").apply { tint = Palette.RED }, "Exit Apex", sub("Stops the link and bike Wi-Fi")) { hideControls(); exit() })
         val volume = LinearLayout(this).apply {
             background = rounded(Palette.RAISED, 22)
             gravity = Gravity.CENTER_VERTICAL
@@ -1409,7 +1412,7 @@ class BikeActivity : Activity() {
             setBackgroundColor(0x66000000)
             isClickable = true
             setOnClickListener { hideControls() } // tap outside closes
-            addView(panel, FrameLayout.LayoutParams(dp(if (landscape) 420 else 360), -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            addView(panel, FrameLayout.LayoutParams(dp(if (landscape) 600 else 360), -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
                 topMargin = dp(12)
             })
         }
@@ -1610,11 +1613,14 @@ class BikeActivity : Activity() {
         }
     }
 
+    /** Leave for real: save a ride in progress, stop the link and bike Wi-Fi, back to Android's home screen.
+     *  The role is kept, so opening Apex again goes straight to the dashboard. */
     private fun exit() {
+        if (recording) endRide()
+        BikeState.exit = null
         stopService(Intent(this, BikeLinkService::class.java))
-        getSharedPreferences("bikescreen", MODE_PRIVATE).edit().remove("role").apply()
-        startActivity(Intent(this, MainActivity::class.java))
-        finish()
+        startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        finishAndRemoveTask()
     }
 
     private fun render() {
