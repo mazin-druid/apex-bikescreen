@@ -107,59 +107,6 @@ internal class SpeedGauge(ctx: Context) : View(ctx) {
     }
 }
 
-/**
- * Radial speed lines streaking in from the edges. Intensity 0..1 follows speed; [burst] fires a
- * one-shot impact (new turn, stop card). Lines stay in the outer ring so they never cover the
- * middle of the map or the turn instruction.
- */
-internal class SpeedLines(ctx: Context) : View(ctx) {
-    var color = INK
-    private var intensity = 0f
-    private var burstUntil = 0L
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val seeds = FloatArray(56) { (Math.random() * 360).toFloat() }
-    private val lengths = FloatArray(56) { (0.15 + Math.random() * 0.25).toFloat() }
-    private var lastFrame = 0L
-
-    init { isClickable = false; isFocusable = false }
-
-    fun setIntensity(v: Float) {
-        intensity = v.coerceIn(0f, 1f)
-        if (intensity > 0.05f) postInvalidateOnAnimation() else invalidate()
-    }
-
-    fun burst() {
-        burstUntil = SystemClock.uptimeMillis() + 420
-        postInvalidateOnAnimation()
-    }
-
-    override fun onDraw(c: Canvas) {
-        val now = SystemClock.uptimeMillis()
-        val bursting = now < burstUntil
-        val level = if (bursting) 1f else intensity
-        if (level <= 0.05f) return
-        // ~30 fps is plenty for streaks and halves the work
-        if (now - lastFrame < 33 && !bursting) { postInvalidateOnAnimation(); return }
-        lastFrame = now
-
-        val cx = width / 2f
-        val cy = height / 2f
-        val far = hypot(cx, cy)
-        val count = (8 + 48 * level).toInt().coerceAtMost(seeds.size)
-        paint.color = color
-        for (i in 0 until count) {
-            // jitter each line a little every frame so they flicker like hand-drawn streaks
-            val a = Math.toRadians((seeds[i] + (Math.random() * 2 - 1) * 1.5).toDouble())
-            val inner = far * (1f - lengths[i] * (0.6f + level))
-            val ca = cos(a).toFloat(); val sa = sin(a).toFloat()
-            paint.alpha = ((if (bursting) 200 else 90) * level).toInt()
-            paint.strokeWidth = (1.5f + 4f * level) * resources.displayMetrics.density * (0.5f + (i % 3) * 0.35f)
-            c.drawLine(cx + ca * inner, cy + sa * inner, cx + ca * far, cy + sa * far, paint)
-        }
-        postInvalidateOnAnimation()
-    }
-}
-
 /** Halftone screen-tone: dot grid that grows toward one corner, like printed manga shading. */
 internal class Halftone(private val dotColor: Int, private val density: Float) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = dotColor }

@@ -84,6 +84,22 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
         surfaceView.setOnTouchListener { _, e -> touch(e); true }
     }
 
+    private var unreachable = 0
+
+    /**
+     * Is [host] on this bike phone's own Wi-Fi Direct network? Compared with the group's real address
+     * (same /24) rather than assuming Android's usual 192.168.49.x, which not every brand uses.
+     */
+    private fun onMyWifiDirect(host: String): Boolean = runCatching {
+        val prefix = host.substringBeforeLast('.') + "."
+        java.net.NetworkInterface.getNetworkInterfaces().toList()
+            .filter { it.isUp && it.name.startsWith("p2p") } // p2p0, p2p-wlan0-0 (Samsung), …
+            .flatMap { it.inetAddresses.toList() }
+            .filterIsInstance<java.net.Inet4Address>()
+            .any { it.hostAddress?.startsWith(prefix) == true }
+    }.getOrDefault(false)
+    private var lastRestart = 0L
+
     fun open(pkg: String) {
         wantPkg = pkg
         val s = session
@@ -172,13 +188,27 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
 
         override fun run() {
             val s = info.hosts.firstNotNullOfOrNull { host ->
-                runCatching { Socket().apply { connect(InetSocketAddress(host, info.port), 3000); tcpNoDelay = true } }.getOrNull()
-            } ?: return post(false, "Can't reach your phone over the bike Wi-Fi yet. Reconnecting… keep both phones close.")
+                runCatching { Socket().apply { connect(InetSocketAddress(host, info.port), 3000); tcpNoDelay = true } }
+                    .onFailure { android.util.Log.w("BikeScreen", "video link to $host:${info.port} failed: $it") }.getOrNull()
+            } ?: run {
+                // three misses in a row with the phones linked: the bike's Wi-Fi group goes stale on some
+                // phones (shell traffic passes, app sockets don't); restarting the group fixes it
+                // only when the address really is on our network (else the main phone sent a wrong one and a
+                // restart can't help), and at most once a minute (restarting knocks the phone off for a moment)
+                val onOurNet = info.hosts.any { onMyWifiDirect(it) }
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (++unreachable >= 3 && onOurNet && now - lastRestart > 60_000) {
+                    unreachable = 0; lastRestart = now
+                    surfaceView.post { BikeState.restartWifi?.invoke() }
+                }
+                return post(false, "Can't reach your phone over the bike Wi-Fi yet. Reconnecting… keep both phones close.")
+            }
+            unreachable = 0
             socket = s
             var codec: MediaCodec? = null
             try {
                 val o = DataOutputStream(BufferedOutputStream(s.getOutputStream()))
-                o.writeUTF("HELLO ${info.secret} $width $height $dpi")
+                o.writeUTF("HELLO ${info.secret} $width $height $dpi ${PowerMode.streamFps}") // fps: battery mode
                 o.flush()
                 out = o
                 firstApp?.let { send("OPEN $it") }
@@ -192,7 +222,10 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
                             val vw = input.readInt()
                             val vh = input.readInt()
                             codec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
-                                configure(MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, vw, vh), surface, null, 0)
+                                configure(MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, vw, vh).apply {
+                                    setInteger(MediaFormat.KEY_LOW_LATENCY, 1) // show each frame as soon as it's decoded
+                                    setInteger(MediaFormat.KEY_PRIORITY, 0)    // realtime
+                                }, surface, null, 0)
                                 start()
                             }
                             surfaceView.post { if (session === this) fit(vw, vh) }

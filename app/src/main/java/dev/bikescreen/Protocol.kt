@@ -133,6 +133,9 @@ object BikeState {
     var speed: Int? = null // km/h from the main phone's GPS
     var lean: Int? = null // measured lean in degrees (left negative); null = animate from the turns
     var phoneDark = false // the main phone's own screen is blacked out for riding
+    /** The bike's private Wi-Fi: null = not started, "" = up, otherwise what's wrong (shown on the bike). */
+    var wifiProblem: String? = null
+    var restartWifi: (() -> Unit)? = null
     val catalog = AppCatalog()
     val icons = HashMap<String, Bitmap>()
     var send: ((String) -> Unit)? = null
@@ -143,7 +146,7 @@ object BikeState {
         when (p[0]) {
             "M" -> media = p
             "N" -> nav = p
-            "n" -> nav = null
+            "n" -> { nav = null; icons.remove(NavArrow.KEY) } // no stale arrow on the next trip
             "C" -> call = p
             "c" -> call = null
             "B" -> mainBattery = p

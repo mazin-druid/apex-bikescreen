@@ -230,7 +230,6 @@ internal class RoadScene(ctx: Context) : View(ctx) {
             c.drawPath(path, ink)
         }
 
-        drawSpeedLines(c, w, h, cx(1f), horizon, now)
         c.restore()
 
         // the bike, on the same roll as the road so it sits on it; ground shadow stays flat
@@ -241,7 +240,10 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         c.drawOval(bx - 30 * sk + lean * 0.6f * sk, contactY - 3 * sk, bx + 30 * sk + lean * 0.6f * sk, contactY + 4 * sk, p)
         drawBike(c, bx, contactY, sk)
         c.restore()
-        postInvalidateDelayed(1000L / FPS) // anime cadence: 24 drawings a second
+        // battery mode: 0 performance = always 24 fps; 1 balanced = 24 fps only while moving;
+        // 2 saver = once a second (the scene still updates, it just doesn't animate)
+        val animate = power == 0 || (power == 1 && speed >= 0.02f)
+        postInvalidateDelayed(if (animate) 1000L / DRAW_FPS else 1000L)
     }
 
     // ---------------------------------------------------------------- sky
@@ -373,27 +375,6 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         }
     }
 
-    // -------------------------------------------------------- speed lines
-
-    /** Manga focus lines rushing to the vanishing point; more and longer the faster you go. */
-    private fun drawSpeedLines(c: Canvas, w: Float, h: Float, vx: Float, vy: Float, now: Long) {
-        val count = ((speed - 0.05f) * 60).toInt()
-        if (count <= 0) return
-        var seed = (now / 70).toInt() * 1103515245 + 12345 // reshuffle every few frames, like hand-drawn cels
-        fun rnd(): Float { seed = seed * 1103515245 + 12345; return ((seed ushr 8) and 0xFFFF) / 65535f }
-        ink.color = if (light == Daylight.NIGHT) 0x40FFFFFF else 0x77000000
-        val reach = w + h
-        for (i in 0 until count) {
-            val a = Math.toRadians((-20.0 + rnd() * 220.0)) // the lower fan and the sides
-            val r0 = reach * (0.32f + rnd() * 0.15f)
-            val r1 = r0 + reach * (0.15f + speed * 0.4f) * (0.5f + rnd())
-            ink.strokeWidth = (0.8f + rnd() * 2.2f) * d
-            c.drawLine(vx + cos(a).toFloat() * r0, vy + sin(a).toFloat() * r0,
-                vx + cos(a).toFloat() * r1, vy + sin(a).toFloat() * r1, ink)
-        }
-        ink.color = INK
-    }
-
     // -------------------------------------------------------------- bike
 
     /**
@@ -411,7 +392,6 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         val mix = ((t - 0.3f) / 0.4f).coerceIn(0f, 1f).let { it * it * (3 - 2 * it) }
         // fixed order (i0 under, i0+1 over) so the fade is continuous: the top frame fades in, then
         // the one underneath fades out; the bike stays solid throughout
-        val underAlpha = if (mix < 0.5f) 1f else (1f - mix) * 2f
         val front = if (mix < 0.5f) i0 else i0 + 1 // whose tail light glows
         // riding cycle: one painted frame per tick at 24 fps while moving; the first frame when stopped
         fun cyc(k: Int) = set.frames[k].let { it[if (speed >= 0.02f) (ride * FPS).toInt() % it.size else 0] }
@@ -453,15 +433,22 @@ internal class RoadScene(ctx: Context) : View(ctx) {
         val layer = if (fx) c.saveLayer(-wid, -hgt * 1.3f, wid, hgt * 0.3f, null) else -1
         val foot = set.stop?.takeIf { parked > 0.02f }
         val ridingAlpha = if (foot != null) 1f - parked else 1f
-        if (underAlpha > 0.02f && ridingAlpha > 0.02f) frame(i0, (underAlpha * ridingAlpha * 255).toInt())
-        if (mix > 0.02f && ridingAlpha > 0.02f) frame(i0 + 1, (mix * ridingAlpha * 255).toInt())
-        if (foot != null) { // the foot-down pose dissolves in as the bike stops
-            val fw = hgt * foot.width / foot.height
+        // Blend poses without ever letting the road show through the rider: the dominant pose is
+        // drawn fully opaque, the others fade in ON TOP of it (two half-transparent layers left holes).
+        fun footPose(alpha: Int) {
+            val f = foot ?: return
+            val fw = hgt * f.width / f.height
             c.save(); c.rotate(lean)
-            bmpPaint.alpha = (parked * 255).toInt()
-            c.drawBitmap(foot, null, RectF(-fw / 2, -hgt, fw / 2, 0f), bmpPaint)
+            bmpPaint.alpha = alpha
+            c.drawBitmap(f, null, RectF(-fw / 2, -hgt, fw / 2, 0f), bmpPaint)
             c.restore()
         }
+        val layers = listOf(
+            (1f - mix) * ridingAlpha to { a: Int -> frame(i0, a) },
+            mix * ridingAlpha to { a: Int -> frame(i0 + 1, a) },
+            (if (foot != null) parked else 0f) to { a: Int -> footPose(a) },
+        ).filter { it.first > 0.02f }.sortedByDescending { it.first }
+        layers.forEachIndexed { k, (w, draw) -> draw(if (k == 0) 255 else (w * 255).toInt()) }
         bmpPaint.alpha = 255
         if (fx) {
             // glare sweeping over the bike: each passing streetlight after dark, a slow sun glint by day
@@ -486,15 +473,6 @@ internal class RoadScene(ctx: Context) : View(ctx) {
             }
             c.restore()
             c.restoreToCount(layer)
-            // wind streaming past the rider's sides
-            ink.color = 0xFFFFFF or ((0x55 * sp).toInt().coerceAtMost(0x55) shl 24); ink.strokeWidth = 1.2f * d
-            repeat((sp * 10).toInt()) {
-                val side = if (it % 2 == 0) -1f else 1f
-                val x = side * wid * (0.30f + rnd() * 0.16f)
-                val y0 = -hgt * (0.95f - rnd() * 0.5f)
-                c.drawLine(x, y0, x + side * wid * 0.03f, y0 + hgt * (0.12f + sp * 0.25f), ink)
-            }
-            ink.color = INK
         }
         c.rotate(lean - (front * step - 45f))
         if (light != Daylight.DAY) set.tailLights[front]?.let { (fx, fy) ->
@@ -512,9 +490,15 @@ internal class RoadScene(ctx: Context) : View(ctx) {
     /** [stop] is the optional foot-down pose (bike_<style>stop_0_0.png, cut from its own sheet). */
     private class Sprites(val frames: List<List<Bitmap>>, val tailLights: List<Pair<Float, Float>?>, val stop: Bitmap?)
 
+    /** Battery mode from [PowerMode]: 0 performance, 1 balanced, 2 saver. */
+    var power = 0
+        set(v) { if (field != v) { field = v; invalidate() } }
+
     companion object {
         /** Anime cadence: the whole scene (rider and backdrop) draws at this rate. */
         const val FPS = 24
+        /** How often the scene is actually redrawn; the riding cycle still advances at [FPS]. */
+        const val DRAW_FPS = 24 // 12 halved the CPU but looked choppy on the bike
         private var cached: Sprites? = null
 
         /**

@@ -41,25 +41,32 @@ import android.widget.Toast
 // ---------- look & feel ----------
 
 internal object Palette {
-    // "Road sign" cluster: asphalt greys, chalk text, one road-marking yellow sign.
-    const val BG = 0xFF1A1D21.toInt()     // asphalt
-    const val CARD = 0xFF23272C.toInt()
-    const val RAISED = 0xFF2E333A.toInt() // kerb
-    const val TEXT = 0xFFECEEF0.toInt()   // chalk
-    const val DIM = 0xFF9AA1A9.toInt()    // dust
-    const val SIGN = 0xFFFFC629.toInt()   // road-marking yellow
-    const val INK = 0xFF121416.toInt()    // text on the sign
-    const val GREEN = 0xFF3DBE6B.toInt()
-    const val RED = 0xFFE5484D.toInt()
-    const val AMBER = 0xFFF2994A.toInt()
+    // Quiet instrument: true black (OLED pixels off = battery), machined surfaces with a hairline
+    // edge, soft white type, and one road-marking yellow as the only loud thing.
+    const val BG = 0xFF000000.toInt()     // true black
+    const val CARD = 0xFF1C1C1E.toInt()   // surface
+    const val RAISED = 0xFF2C2C2E.toInt() // buttons, pressed
+    const val TEXT = 0xFFF5F5F7.toInt()
+    const val DIM = 0xFF98989D.toInt()
+    const val SIGN = 0xFFFFC629.toInt()   // road-marking yellow, the accent
+    const val INK = 0xFF000000.toInt()    // text on the yellow
+    const val GREEN = 0xFF30D158.toInt()
+    const val RED = 0xFFFF453A.toInt()
+    const val AMBER = 0xFFFF9F0A.toInt()
+    const val HAIRLINE = 0x1AFFFFFF       // the machined edge on surfaces
+    const val GLASS = 0xE01C1C1E.toInt()  // floating controls over maps and apps
 }
 
 internal fun Context.dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-internal fun Context.rounded(color: Int, radius: Int = 22) = GradientDrawable().apply {
+internal fun Context.rounded(color: Int, radius: Int = 22, edge: Int = 0) = GradientDrawable().apply {
     setColor(color)
     cornerRadius = dp(radius).toFloat()
+    if (edge != 0) setStroke(maxOf(1, dp(1) / 2 + 1), edge) // a one-pixel-ish hairline, not a border
 }
+
+/** Floating glass: translucent surface with the hairline edge (tab bar, ball, its menu). */
+internal fun Context.glass(radius: Int) = rounded(Palette.GLASS, radius, Palette.HAIRLINE)
 
 internal fun Context.pressable(color: Int, radius: Int = 22) =
     RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), rounded(color, radius), null)
@@ -69,8 +76,10 @@ internal fun Context.text(
 ) = TextView(this).apply {
     textSize = size
     setTextColor(color)
-    // Condensed bold reads like road signage and fits long street names.
-    if (bold) typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
+    if (bold) {
+        typeface = Typeface.create("sans-serif", Typeface.BOLD)
+        if (size >= 22f) letterSpacing = -0.02f // large titles sit tighter, like a printed heading
+    }
     maxLines = lines
     ellipsize = TextUtils.TruncateAt.END
 }
@@ -135,8 +144,8 @@ internal fun Context.pill(
 
 internal fun Context.card(vertical: Boolean = true) = LinearLayout(this).apply {
     orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-    background = rounded(Palette.CARD, 26)
-    setPadding(dp(20), dp(16), dp(20), dp(16))
+    background = rounded(Palette.CARD, 28, Palette.HAIRLINE)
+    setPadding(dp(20), dp(18), dp(20), dp(18))
 }
 
 internal fun Context.fill(weight: Float, vertical: Boolean, gap: Int = 6) =
@@ -290,6 +299,8 @@ class MainActivity : Activity() {
     private var refreshUi: (() -> Unit)? = null
     private var onPicker = false
     private var lastMainSig = ""
+    private var mainTab = 0
+    private var setupBadge: ((Int) -> Unit)? = null
     private val refresher = object : Runnable {
         override fun run() { refreshUi?.invoke(); handler.postDelayed(this, 1000) }
     }
@@ -355,6 +366,11 @@ class MainActivity : Activity() {
                 prefs.edit().remove("role").apply()
                 return showPicker()
             }
+            // ColorOS / OneUI won't let a battery-restricted app start its Wi-Fi network: ask once
+            val pm = getSystemService(PowerManager::class.java)
+            if (!pm.isIgnoringBatteryOptimizations(packageName)) runCatching {
+                startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            }
             startActivity(Intent(this, BikeActivity::class.java))
             finish()
         } else {
@@ -410,6 +426,7 @@ class MainActivity : Activity() {
             }
         }
 
+        var showAllSetup = false
         /** One line of the setup checklist: title, hint, and a "Fix" button while not done. */
         class Step(title: String, hint: String, val done: () -> Boolean, val live: (() -> String)? = null, val show: () -> Boolean = { true }, fix: () -> Unit) {
             val mark = text(18f, bold = true)
@@ -431,12 +448,45 @@ class MainActivity : Activity() {
                 live?.let { hintView.text = it() }
                 val ok = done()
                 mark.text = if (ok) "✓" else "!"
+                view.visibility = if (ok && !showAllSetup) View.GONE else View.VISIBLE
                 mark.setTextColor(if (ok) Palette.GREEN else Palette.AMBER)
                 button.visibility = if (ok) View.GONE else View.VISIBLE
             }
         }
 
         val steps = listOf(
+            // The two links everything else needs: Bluetooth (control) and the bike's Wi-Fi (apps, video).
+            Step("Bluetooth link to the bike", "Pair once from Home. If it keeps failing: Fix forgets the bike, then Connect and tap Pair on both phones.", {
+                MainState.connectedId != null
+            }, live = {
+                val saved = saved.all()
+                when {
+                    MainState.connectedId != null -> "Connected"
+                    saved.isEmpty() -> "Not paired yet. Tap Fix, then pick your bike under Nearby."
+                    !MainState.running -> "The link is off. Turn it on from Home."
+                    MainState.connectingId != null -> "Connecting… tap Pair if Android asks, on both phones"
+                    else -> "Not connected. Tap Fix to forget and pair again."
+                }
+            }) {
+                // a broken Bluetooth bond is the usual cause: forget it (unpairs too), then pair fresh from Home
+                saved.all().keys.forEach { id -> MainState.forget?.invoke(id) }
+                Toast.makeText(this, "Forgot the bike. On Home, tap Connect, then Pair on both phones.", Toast.LENGTH_LONG).show()
+                mainTab = 0; showMain()
+            },
+            Step("Bike Wi-Fi", "Apps and video travel over the bike phone's own Wi-Fi. To stay on it, turn off Auto-connect for your other saved Wi-Fi (home, office).", {
+                MainWifi.network != null
+            }, live = {
+                val creds = MainWifi.credentials
+                when {
+                    MainWifi.network != null -> "Joined ${creds?.first ?: "the bike Wi-Fi"}"
+                    MainState.connectedId == null -> "Needs the Bluetooth link first"
+                    creds == null -> "Waiting for the bike to start its Wi-Fi (bike phone: Wi-Fi and Location on)"
+                    else -> "Joining ${creds.first}… tap Connect if Android asks"
+                }
+            }) {
+                MainWifi.retry()
+                Toast.makeText(this, "Joining the bike Wi-Fi…", Toast.LENGTH_SHORT).show()
+            },
             Step("Permissions", "Bluetooth, phone calls, notifications", { missing("main").isEmpty() }) {
                 continueAs("main")
             },
@@ -503,10 +553,11 @@ class MainActivity : Activity() {
 
         val savedBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val nearbyBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val nearbyHeader = LinearLayout(this)
+        val setupSummary = text(16f, Palette.GREEN, bold = true)
         val searching = text(14f, Palette.DIM).apply { gravity = Gravity.END }
         val linkToggle = text(15f, Palette.DIM).apply {
             gravity = Gravity.CENTER
-            setPadding(0, dp(18), 0, dp(6))
             onTap {
                 val svc = Intent(this@MainActivity, MainLinkService::class.java)
                 when {
@@ -519,47 +570,163 @@ class MainActivity : Activity() {
 
         fun heading(s: String) = text(20f, bold = true).apply { text = s; setPadding(dp(6), dp(22), dp(6), dp(4)) }
 
-        setContentView(page {
+        // ---- three screens behind a bottom bar: Home, Setup, Guide ----
+        val homeSetupCard = card().apply {
+            visibility = View.GONE
+            addView(text(17f, Palette.AMBER, bold = true).apply { id = View.generateViewId(); tag = "left" })
+            addView(text(14f, Palette.DIM, lines = 2).apply { text = "Finish them so apps and the screen-off work on the bike." })
+        }
+
+        val home = page {
             addView(text(32f, bold = true).apply { text = "BikeScreen" })
             addView(text(16f, Palette.DIM).apply { text = "Main phone"; setPadding(0, dp(4), 0, 0) })
 
             addView(heading("Your bike screen"))
             addView(savedBox, wrap(0))
+            addView(homeSetupCard, wrap().apply { topMargin = dp(10) })
 
-            addView(LinearLayout(context).apply {
+            addView(nearbyHeader.apply {
                 gravity = Gravity.BOTTOM
                 addView(heading("Nearby"), LinearLayout.LayoutParams(0, -2, 1f))
                 addView(searching, LinearLayout.LayoutParams(-2, -2).apply { setMargins(0, 0, dp(6), dp(6)) })
             })
             addView(nearbyBox, wrap(0))
 
-            addView(heading("Setup"))
-            addView(card().apply { steps.forEach { addView(it.view) } }, wrap())
-
-            // Big, obvious: black this phone out for riding (keeps it awake so the bike keeps working).
-            addView(pill("Turn screen off for riding", Palette.SIGN, 18f, Palette.INK) {
-                // same path as the bike's moon, so the bike always knows and can light it back up
-                ProjectionHost.screen(false)
-                if (!ProjectionHost.isDark) Toast.makeText(this@MainActivity,
-                    "Finish Setup above first: Touch control and Dark while riding", Toast.LENGTH_LONG).show()
-            }, wrap().apply { topMargin = dp(4) })
-            addView(text(13f, Palette.DIM, lines = 2).apply {
-                text = "Near-black and low power; your apps keep running on the bike. Hold a volume button 3 s or press power to wake it."
-                setPadding(dp(6), dp(2), dp(6), 0)
+            // quiet footer: two text buttons side by side
+            addView(LinearLayout(context).apply {
+                setPadding(0, dp(28), 0, dp(12))
+                addView(linkToggle, LinearLayout.LayoutParams(0, dp(48), 1f))
+                addView(text(15f, Palette.DIM).apply {
+                    text = "Change role"
+                    gravity = Gravity.CENTER
+                    onTap {
+                        stopService(Intent(this@MainActivity, MainLinkService::class.java))
+                        prefs.edit().remove("role").apply()
+                        showPicker()
+                    }
+                }, LinearLayout.LayoutParams(0, dp(48), 1f))
             }, wrap(0))
+        }
 
-            addView(linkToggle, wrap())
-            addView(text(15f, Palette.DIM).apply {
-                text = "Change role"
-                gravity = Gravity.CENTER
-                setPadding(0, dp(6), 0, dp(18))
-                onTap {
-                    stopService(Intent(this@MainActivity, MainLinkService::class.java))
-                    prefs.edit().remove("role").apply()
-                    showPicker()
-                }
+        val setup = page {
+            addView(text(32f, bold = true).apply { text = "Setup" })
+            addView(text(16f, Palette.DIM, lines = 2).apply {
+                text = "Everything BikeScreen needs on this phone"; setPadding(0, dp(4), 0, dp(14))
+            })
+            addView(card().apply {
+                // one line when everything's done; tap it to see (or hide) the finished steps
+                addView(setupSummary.apply {
+                    setPadding(dp(4), dp(10), dp(4), dp(10))
+                    onTap { showAllSetup = !showAllSetup; refreshUi?.invoke() }
+                }, wrap(0))
+                steps.forEach { addView(it.view) }
             }, wrap())
+        }
+
+        // Guide: search box + one card per brand, this phone first
+        fun guideText(g: PhoneTips.Guide) = buildString {
+            append(g.steps.joinToString("\n") { "• $it" })
+            if (g.bikeSteps.isNotEmpty()) append("\nOn the bike phone:\n" + g.bikeSteps.joinToString("\n") { "• $it" })
+        }
+        val mine = PhoneTips.mine
+        val ordered = listOf(mine) + PhoneTips.guides.filter { it !== mine }
+        val guideCards = ordered.map { g ->
+            g to card().apply {
+                addView(text(17f, bold = true, lines = 2).apply {
+                    text = if (g === mine) "${g.brands}  ·  this phone" else g.brands
+                }, wrap(0))
+                addView(text(13f, Palette.DIM).apply { text = g.system; setPadding(0, dp(2), 0, 0) }, wrap(0))
+                addView(text(14f, Palette.TEXT, lines = 30).apply {
+                    text = guideText(g); setPadding(0, dp(10), 0, dp(4))
+                }, wrap(0))
+                if (g === mine) addView(pill("Open BikeScreen's App info", Palette.RAISED, 15f) {
+                    PhoneTips.openAppInfo(this@MainActivity)
+                }, wrap(0).apply { topMargin = dp(10) })
+            }
+        }
+        val noMatch = text(15f, Palette.DIM, lines = 2).apply {
+            visibility = View.GONE; setPadding(dp(6), dp(16), dp(6), 0)
+            text = "No guide matches. Most phones need: App info → Battery → Unrestricted."
+        }
+        val search = android.widget.EditText(this).apply {
+            hint = "Search your phone brand, e.g. Samsung"
+            setHintTextColor(Palette.DIM); setTextColor(Palette.TEXT); textSize = 17f
+            setSingleLine(); background = rounded(Palette.CARD, 22)
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(t: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(e: android.text.Editable?) {
+                    val q = e?.toString()?.trim()?.lowercase().orEmpty()
+                    var shown = 0
+                    guideCards.forEach { (g, v) ->
+                        val hay = (g.brands + " " + g.system + " " + g.makers.joinToString(" ") + " " + g.steps.joinToString(" ")).lowercase()
+                        val hit = q.isEmpty() || q.split(' ').all { it in hay }
+                        v.visibility = if (hit) View.VISIBLE else View.GONE
+                        if (hit) shown++
+                    }
+                    noMatch.visibility = if (shown == 0) View.VISIBLE else View.GONE
+                }
+            })
+        }
+        val guide = page {
+            addView(text(32f, bold = true).apply { text = "Phone guide" })
+            addView(text(16f, Palette.DIM, lines = 2).apply {
+                text = "Settings each brand needs so BikeScreen keeps running"; setPadding(0, dp(4), 0, dp(14))
+            })
+            addView(search, wrap(0))
+            guideCards.forEach { (_, v) -> addView(v, wrap().apply { topMargin = dp(10) }) }
+            addView(noMatch, wrap(0))
+        }
+
+        val pages = listOf(home, setup, guide)
+        val content = FrameLayout(this).apply { pages.forEach { addView(it, FrameLayout.LayoutParams(-1, -1)) } }
+        val tabLabels = listOf("Home", "Setup", "Guide")
+        val tabs = tabLabels.map { label ->
+            text(15f, Palette.DIM, bold = true).apply {
+                text = label; gravity = Gravity.CENTER
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+            }
+        }
+        fun select(i: Int) {
+            mainTab = i
+            pages.forEachIndexed { j, v -> v.visibility = if (j == i) View.VISIBLE else View.GONE }
+            tabs.forEachIndexed { j, t ->
+                t.setTextColor(if (j == i) Palette.INK else Palette.DIM)
+                t.background = if (j == i) rounded(Palette.SIGN, 24) else null // the selected tab is the one yellow thing
+            }
+            if (i != 2) (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                .hideSoftInputFromWindow(search.windowToken, 0)
+        }
+        tabs.forEachIndexed { i, t -> t.onTap { select(i) } }
+        homeSetupCard.onTap { select(1) }
+        val bar = LinearLayout(this).apply {
+            background = glass(32)
+            elevation = dp(12).toFloat()
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            tabs.forEach { addView(it, LinearLayout.LayoutParams(0, dp(48), 1f)) }
+        }
+        // the bar floats over the content, clear of the phone's own gesture bar
+        val barLp = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(20), 0, dp(20), dp(12)) }
+        setContentView(FrameLayout(this).apply {
+            setBackgroundColor(Palette.BG)
+            addView(content, FrameLayout.LayoutParams(-1, -1))
+            addView(bar, barLp)
+            setOnApplyWindowInsetsListener { _, ins ->
+                val nav = ins.getInsets(android.view.WindowInsets.Type.navigationBars())
+                barLp.bottomMargin = dp(12) + nav.bottom; bar.layoutParams = barLp
+                // pages scroll under the bar but can always reach their last line
+                pages.forEach { p -> (p as? ScrollView)?.getChildAt(0)?.let { c -> c.setPadding(c.paddingLeft, c.paddingTop, c.paddingRight, dp(100) + nav.bottom) } }
+                ins
+            }
         })
+        select(mainTab)
+        setupBadge = { left ->
+            tabs[1].text = if (left > 0) "Setup  $left" else "Setup"
+            homeSetupCard.visibility = if (left > 0) View.VISIBLE else View.GONE
+            homeSetupCard.findViewWithTag<TextView>("left")?.text = "$left setup step${if (left > 1) "s" else ""} left  ›"
+        }
 
         refreshUi = {
             val now = SystemClock.elapsedRealtime()
@@ -603,6 +770,14 @@ class MainActivity : Activity() {
                         addView(View(context).apply { background = rounded(tone, 6) }, LinearLayout.LayoutParams(dp(10), dp(10)).apply { rightMargin = dp(10) })
                         addView(text(15f, tone, lines = 3).apply { text = label }, LinearLayout.LayoutParams(0, -2, 1f))
                     })
+                    // BikeScreen joins this itself; shown for joining by hand from Wi-Fi settings
+                    if (connected) MainWifi.credentials?.let { (name, pass) ->
+                        addView(text(13f, Palette.DIM, lines = 2).apply {
+                            text = "Bike Wi-Fi: $name\nPassword: $pass"
+                            setTextIsSelectable(true)
+                            setPadding(0, 0, 0, dp(12))
+                        })
+                    }
                     addView(LinearLayout(context).apply {
                         val primary = if (connected || connecting) {
                             pill("Disconnect", Palette.RAISED, 17f) { MainState.disconnect?.invoke(id); refreshUi?.invoke() }
@@ -635,12 +810,19 @@ class MainActivity : Activity() {
                     addView(pill("Turn on link", Palette.GREEN, 17f) { startLink() }, wrap(0).apply { topMargin = dp(12) })
                 }, wrap())
             } else if (MainState.connectedId != null) {
+                // connected: nothing to pick, so no Nearby section at all
+            } else if (fresh.isEmpty() && !getSystemService(android.location.LocationManager::class.java).isLocationEnabled) {
                 nearbyBox.addView(card().apply {
-                    addView(text(17f, bold = true).apply { text = "Search paused" })
+                    addView(text(17f, bold = true).apply { text = "Turn on Location to find your bike" })
                     addView(text(14f, Palette.DIM, lines = 3).apply {
-                        text = "You're connected, so BikeScreen stopped searching to save battery. It searches again if the bike disconnects."
+                        text = "Some phones (ColorOS, One UI) find no Bluetooth devices while Location is off."
                     })
+                    addView(pill("Open Location settings", Palette.RAISED, 15f) {
+                        startActivity(Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
+                    }, wrap(0).apply { topMargin = dp(10) })
                 }, wrap())
+            } else if (fresh.isEmpty() && pairs.isNotEmpty()) {
+                // a saved bike is just out of range: its own card already says so
             } else if (fresh.isEmpty()) {
                 nearbyBox.addView(card().apply {
                     addView(text(17f, bold = true).apply { text = "No bike screens found" })
@@ -672,7 +854,16 @@ class MainActivity : Activity() {
             } // end: lists only redraw when something changed
 
             linkToggle.text = if (MainState.running) "Turn off link" else "Turn on link"
+            nearbyHeader.visibility = if (nearbyBox.childCount == 0) View.GONE else View.VISIBLE
             steps.forEach { it.refresh() }
+            val left = steps.count { !it.done() }
+            setupSummary.text = when {
+                left > 0 -> "$left step${if (left > 1) "s" else ""} left"
+                showAllSetup -> "✓ Setup complete · hide"
+                else -> "✓ Setup complete · show"
+            }
+            setupSummary.setTextColor(if (left > 0) Palette.AMBER else Palette.GREEN)
+            setupBadge?.invoke(left)
         }
         startLink()
         refreshUi?.invoke()

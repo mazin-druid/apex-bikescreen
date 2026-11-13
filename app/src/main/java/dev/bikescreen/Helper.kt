@@ -193,7 +193,9 @@ private class Session(private val socket: Socket, private val token: String, pri
         DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
         (1 shl 6) or   // SUPPORTS_TOUCH
         (1 shl 7) or   // ROTATES_WITH_CONTENT
-        (1 shl 8) or   // DESTROY_CONTENT_ON_REMOVAL
+        // no DESTROY_CONTENT_ON_REMOVAL (1 shl 8): rotating the bike makes a new display, and that
+        // flag killed the app on the old one (navigation stopped). Now the app moves to the phone's
+        // own screen for a moment and open() moves it back onto the new display.
         (1 shl 10) or  // TRUSTED
         (1 shl 11) or  // OWN_DISPLAY_GROUP
         (1 shl 12) or  // ALWAYS_UNLOCKED
@@ -214,13 +216,19 @@ private class Session(private val socket: Socket, private val token: String, pri
         val width = (hello[2].toIntOrNull() ?: return).coerceIn(320, 2560) and 7.inv()
         val height = (hello[3].toIntOrNull() ?: return).coerceIn(320, 2560) and 7.inv()
         val dpi = (hello[4].toIntOrNull() ?: 320).coerceIn(120, 640)
+        val fps = (hello.getOrNull(5)?.toIntOrNull() ?: 60).coerceIn(15, 60) // the bike's battery mode
 
         val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, 5_000_000)
-            setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+            setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000) // the private Wi-Fi link has plenty of room
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-            setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, 30f) // caps work (and heat) on fast-changing screens
+            setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps.toFloat()) // 60 = smooth panning; 30 saves the bike's battery
+            // stream, don't batch: realtime priority and minimum encoder latency
+            setInteger(MediaFormat.KEY_PRIORITY, 0)
+            setInteger(MediaFormat.KEY_LATENCY, 1)
+            // a still screen still sends a frame, so a tap on the bike never waits for the next change
+            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000)
         }
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)

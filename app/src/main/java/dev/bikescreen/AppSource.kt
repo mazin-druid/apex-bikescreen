@@ -28,7 +28,8 @@ object AppSource {
             val parts = IconChunks.split(png(info.loadIcon(pm)), slice)
             parts.forEachIndexed { n, d -> msgs += AppMessages.iconPart(pkg, n, parts.size, d) }
         }
-        MainState.bulk.clear()
+        // replace the old app list, but keep the turn arrow's slices (they go out alongside)
+        MainState.bulk.removeAll { !it.startsWith("I|${NavArrow.KEY}|") }
         MainState.bulk.addAll(msgs)
         MainState.kick?.invoke()
     }

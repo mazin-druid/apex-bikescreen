@@ -271,6 +271,7 @@ class MainLinkService : Service() {
         status("Connected to $name")
         ProjectionHost.advertise() // fresh IP/secret before the snapshot goes out
         queue.addAll(MainState.latest.keys) // full snapshot
+        NavArrow.resend() // the turn arrow too: anything queued before the link came up was dropped
         pump()
         updateScan()
     }
@@ -573,7 +574,15 @@ class PhoneListener : NotificationListenerService() {
         val title = n.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: ""
         val text = n.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString() ?: ""
         when {
-            sbn.packageName == MAPS && sbn.isOngoing -> MainState.publish(Protocol.encode("N", title, text))
+            sbn.packageName == MAPS && sbn.isOngoing -> {
+                // the arrow Maps draws is the same in every language: send it, and the direction its shape points
+                val arrow = NavArrow.from(this, n)
+                val kind = Maneuver.kind(text).takeIf { it != Maneuver.Kind.NONE }
+                    ?: Maneuver.kind(title).takeIf { it != Maneuver.Kind.NONE }
+                    ?: arrow?.second ?: Maneuver.Kind.NONE
+                MainState.publish(Protocol.encode("N", title, text, kind.name))
+                arrow?.first?.let { NavArrow.send(it) }
+            }
             n.category == Notification.CATEGORY_CALL && title.isNotEmpty() -> {
                 CallInfo.name = title
                 if (CallInfo.state != TelephonyManager.CALL_STATE_IDLE) CallInfo.publish()
@@ -582,6 +591,6 @@ class PhoneListener : NotificationListenerService() {
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification) {
-        if (sbn.packageName == MAPS && sbn.isOngoing) MainState.publish("n")
+        if (sbn.packageName == MAPS && sbn.isOngoing) { MainState.publish("n"); NavArrow.reset() }
     }
 }

@@ -38,9 +38,17 @@ object BikeWifi {
 
     private fun hex(bytes: Int) = ByteArray(bytes).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }
 
+    /** The bike Wi-Fi's name and password if it has ever been started on this phone. */
+    fun saved(ctx: Context): Pair<String, String>? {
+        val prefs = ctx.getSharedPreferences("bikescreen", Context.MODE_PRIVATE)
+        val name = prefs.getString("wifiName", null) ?: return null
+        val pass = prefs.getString("wifiPass", null) ?: return null
+        return name to pass
+    }
+
     fun start(ctx: Context, ready: (name: String, pass: String) -> Unit, failed: (String) -> Unit) {
         val wifi = ctx.getSystemService(WifiManager::class.java)
-        if (!wifi.isWifiEnabled) return failed("Turn on Wi-Fi on this phone (it doesn't need to join a network)")
+        if (!wifi.isWifiEnabled) return failed(WIFI_OFF)
         val manager = p2p ?: ctx.getSystemService(WifiP2pManager::class.java)?.also { p2p = it }
             ?: return failed("This phone has no Wi-Fi Direct")
         val ch = channel ?: manager.initialize(ctx, Looper.getMainLooper(), null).also { channel = it }
@@ -52,7 +60,12 @@ object BikeWifi {
         val create = {
             manager.createGroup(ch, config, object : WifiP2pManager.ActionListener {
                 override fun onSuccess() = ready(name, pass)
-                override fun onFailure(reason: Int) = failed("Couldn't start the bike Wi-Fi ($reason)")
+                override fun onFailure(reason: Int) = failed(when (reason) {
+                    WifiP2pManager.BUSY -> BUSY
+                    WifiP2pManager.P2P_UNSUPPORTED -> "This phone can't host a Wi-Fi network for the main phone"
+                    // ColorOS / OneUI refuse while the app is battery-restricted or Location is off
+                    else -> "Couldn't start the bike Wi-Fi. Turn on Location, set BikeScreen's battery to Unrestricted, then tap to retry"
+                })
             })
         }
         // a leftover group makes createGroup fail with BUSY, so clear it first either way
@@ -61,6 +74,10 @@ object BikeWifi {
             override fun onFailure(reason: Int) = create()
         })
     }
+
+    const val WIFI_OFF = "Turn on Wi-Fi on this bike phone (it hosts the link; no internet needed)"
+    private const val BUSY = "Wi-Fi is busy, retrying"
+    fun retryable(why: String) = why == BUSY || why.startsWith("Couldn't start")
 
     fun stop() {
         val ch = channel ?: return
@@ -78,6 +95,8 @@ object MainWifi {
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var appCtx: Context? = null
     private var creds: Pair<String, String>? = null
+    /** The bike Wi-Fi's name and password, once the bike has sent them (shown to join by hand). */
+    val credentials get() = creds
     private var onChanged: (() -> Unit)? = null
     private var want = false
     private val rejoin = Runnable { request() }
@@ -89,6 +108,9 @@ object MainWifi {
         want = true
         request()
     }
+
+    /** Try joining the bike Wi-Fi again now (Setup's Fix button). */
+    fun retry() { main.removeCallbacks(rejoin); request() }
 
     private fun request() {
         val ctx = appCtx ?: return
@@ -104,6 +126,10 @@ object MainWifi {
             .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(n: Network) { network = n; onChanged?.invoke() }
+            // the IP often arrives after onAvailable: re-advertise when it does, or the bike gets a stale address
+            override fun onLinkPropertiesChanged(n: Network, lp: android.net.LinkProperties) {
+                if (network == n) onChanged?.invoke()
+            }
             override fun onLost(n: Network) {
                 if (network == n) network = null
                 onChanged?.invoke()

@@ -44,6 +44,7 @@ class BikeActivity : Activity() {
     private lateinit var dashboard: View
     private lateinit var clock: TextClock
     private lateinit var linkDot: TextView
+    private var wifiFails = 0
     private lateinit var speedView: TextView
     private lateinit var railSpeed: TextView
     private lateinit var batteryPhone: TextView
@@ -60,6 +61,8 @@ class BikeActivity : Activity() {
     private lateinit var mapHolder: FrameLayout
     private lateinit var stageCell: FrameLayout
     private lateinit var turnChip: LinearLayout
+    private lateinit var navImage: android.widget.ImageView
+    private lateinit var viewToggle: TextView
     private lateinit var chipArrow: Icon
     private lateinit var chipText: TextView
     private lateinit var mapToggle: TextView
@@ -104,6 +107,16 @@ class BikeActivity : Activity() {
     private val leanEst = LeanEstimator()
     private var lastGyroNs = 0L
     private var levelPill: View? = null
+    private var leanLive: TextView? = null
+
+    /** "◀ 23°" / "23° ▶" / "0°"; shown in Turns once the lean is levelled (or simulated). */
+    private fun showLean(deg: Float?) {
+        val v = leanLive ?: return
+        if (!turnsMode || deg == null) { v.visibility = View.GONE; return }
+        v.visibility = View.VISIBLE
+        val d = kotlin.math.abs(kotlin.math.round(deg).toInt())
+        v.text = when { deg <= -1f -> "◀ $d°"; deg >= 1f -> "$d° ▶"; else -> "0°" }
+    }
     private lateinit var stopLean: TextView
     private val leanSensors = object : android.hardware.SensorEventListener {
         override fun onSensorChanged(e: android.hardware.SensorEvent) {
@@ -118,11 +131,23 @@ class BikeActivity : Activity() {
             rideStats.lean(leanEst.lean)
             // a simulated lean from the main phone wins (bench testing)
             if (BikeState.lean == null && ::roadScene.isInitialized) roadScene.measuredLean = leanEst.lean
+            if (BikeState.lean == null) showLean(leanEst.lean)
         }
         override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) = Unit
     }
 
+    /** Point the scene and the lean sensors at the current battery mode. */
+    private fun applyPower() {
+        val m = PowerMode.effective
+        if (::roadScene.isInitialized) roadScene.power = m.ordinal - 1 // 0 performance, 1 balanced, 2 saver
+        val sm = getSystemService(android.hardware.SensorManager::class.java)
+        if (m == PowerMode.Mode.SAVER) sm?.unregisterListener(leanSensors) else if (started) startLeanSensors()
+    }
+
+    private var started = false
+
     private fun startLeanSensors() {
+        if (PowerMode.effective == PowerMode.Mode.SAVER) return // Saver: no lean sensors
         val sm = getSystemService(android.hardware.SensorManager::class.java) ?: return
         lastGyroNs = 0L
         for (type in intArrayOf(android.hardware.Sensor.TYPE_ACCELEROMETER, android.hardware.Sensor.TYPE_GYROSCOPE)) {
@@ -147,13 +172,18 @@ class BikeActivity : Activity() {
     private lateinit var gauge: SpeedGauge
     private lateinit var smoothScore: TextView
     private lateinit var smoothCaption: TextView
-    private lateinit var speedLines: SpeedLines
+    private var smoothBox: View? = null
     private lateinit var roadScene: RoadScene
     private lateinit var stopCard: FrameLayout
     private lateinit var stopVerdict: TextView
     private lateinit var stopTop: TextView
     private lateinit var stopSmooth: TextView
     private lateinit var stopTime: TextView
+    private lateinit var stopHarsh: TextView
+    private lateinit var stopLeanL: TextView
+    private lateinit var stopLeanR: TextView
+    private lateinit var stopHero: View
+    private var rideStart = 0L // the session's ride id in the log
     private var lastManeuver: String? = null
     private var pulse: android.animation.ValueAnimator? = null
     private var lastPinnedKey = ""
@@ -164,6 +194,11 @@ class BikeActivity : Activity() {
         override fun onReceive(c: Context, i: Intent) {
             val (pct, charging) = batteryOf(i)
             bikeBattery = "$pct%" + if (charging) "⚡" else ""
+            PowerMode.battery(pct, charging)
+            // rooted phones: run from the charger and rest the battery (no-op without root)
+            val tempC = i.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, 0) / 10f
+            ChargeHold.update(this@BikeActivity, pct, charging, tempC)
+            applyPower()
             render()
         }
     }
@@ -172,12 +207,14 @@ class BikeActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        PowerMode.load(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = Palette.BG
         preferFastestRefresh()
         window.navigationBarColor = Palette.BG
         AppStore.init(this)
-        mapMode = getSharedPreferences("bikescreen", MODE_PRIVATE).getBoolean("mapMode", false)
+        turnsMode = getSharedPreferences("bikescreen", MODE_PRIVATE).getBoolean("turnsMode", false)
+        mapMode = false // Map now opens Google Maps full screen (see mapToggle); the old half-screen map is gone
         profile = RideProfile.of(getSharedPreferences("bikescreen", MODE_PRIVATE).getString("rideProfile", null))
         rideStats = RideStats(profile.harshAccel, profile.harshBrake)
         getSharedPreferences("bikescreen", MODE_PRIVATE).getString("leanUp", null)
@@ -198,18 +235,33 @@ class BikeActivity : Activity() {
         render()
     }
 
+    /** The bike phone's own volume buttons change the MAIN phone's volume (that's where the music plays). */
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        when (keyCode) {
+            android.view.KeyEvent.KEYCODE_VOLUME_UP -> { send("VUP"); return true }
+            android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> { send("VDN"); return true }
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
     override fun onStart() {
         super.onStart()
         BikeState.listeners.add(render)
         registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        window.insetsController?.hide(WindowInsets.Type.statusBars())
+        window.insetsController?.apply {
+            hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+            systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
         main.removeCallbacks(rideTick); main.post(rideTick)
+        started = true
         startLeanSensors()
         render()
     }
 
     override fun onStop() {
+        ChargeHold.shutdown() // charging back to normal whenever the dashboard isn't running
         BikeState.listeners.remove(render)
+        started = false
         getSystemService(android.hardware.SensorManager::class.java)?.unregisterListener(leanSensors)
         runCatching { unregisterReceiver(battery) } // never crash if it wasn't registered
         main.removeCallbacks(rideTick)
@@ -254,12 +306,14 @@ class BikeActivity : Activity() {
         screen = ProjectionScreen(this) { render() }
         screen.onAppClosed = { goHome() } // app closed on the phone → back to the bike's home screen
         dashboard = buildDashboard()
+        applyNavLayout()
         appStage = buildAppStage()
         rail = buildRail()
         launcher = buildLauncher()
         callBanner = buildCallBanner()
 
-        // The app sits BESIDE the control rail (its own slim gutter), so controls never hide content.
+        // Floating dock: the app fills the whole screen; the rail floats over its edge and tucks away
+        // behind a small handle (tap to pull it out / push it in), so Maps is fully visible.
         stageCell = FrameLayout(this).apply {
             setBackgroundColor(Palette.BG)
             addView(screen.view, FrameLayout.LayoutParams(-1, -1))
@@ -268,18 +322,35 @@ class BikeActivity : Activity() {
                 val m = dp(10); setMargins(m, m, m, m)
             })
         }
-        appArea = LinearLayout(this).apply {
-            orientation = if (landscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
+        // Assistive ball: one small floating button over the app. Drag it anywhere (it snaps to the
+        // nearest side); tap it for the controls. Fades when idle so the map stays clear.
+        dockHandle = FrameLayout(this).apply {
+            background = glass(30)
+            elevation = dp(10).toFloat()
+            contentDescription = "Controls"
+            addView(View(context).apply { background = rounded(Palette.SIGN, 11) },
+                FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER))
+            setOnTouchListener(ballTouch)
+        }
+        appArea = FrameLayout(this).apply {
             setBackgroundColor(Palette.BG)
             visibility = View.GONE
-            if (landscape) {
-                addView(rail, LinearLayout.LayoutParams(dp(66), -1))
-                addView(stageCell, LinearLayout.LayoutParams(0, -1, 1f))
-            } else {
-                addView(stageCell, LinearLayout.LayoutParams(-1, 0, 1f))
-                addView(rail, LinearLayout.LayoutParams(-1, dp(66)))
+            addView(stageCell, FrameLayout.LayoutParams(-1, -1))
+            // Android 15+ draws edge-to-edge: keep the app picture, the dock and its handle clear of
+            // the phone's own navigation/gesture bar and cutout, or the handle sits on the home gesture
+            setOnApplyWindowInsetsListener { v, ins ->
+                val bars = ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                // only the real bars (the floating ball needs no gutter; gestures still work over the app)
+                v.setPadding(bars.left, 0, bars.right, bars.bottom)
+                ins
             }
+            addView(rail, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
+            addView(dockHandle, FrameLayout.LayoutParams(dp(BALL), dp(BALL), Gravity.TOP or Gravity.START))
+            // tap anywhere outside the open menu closes it (the touch still reaches the app)
+            setOnTouchListener { _, _ -> if (dockOut) setDock(false); false }
         }
+        rail.visibility = View.INVISIBLE
+        appArea.post { placeBall(); setDock(false) }
 
         root = FrameLayout(this).apply {
             setBackgroundColor(Palette.BG)
@@ -302,14 +373,47 @@ class BikeActivity : Activity() {
             textSize = 16f; setTextColor(Palette.TEXT)
             typeface = Typeface.create("sans-serif-condensed", Typeface.BOLD)
         }
-        linkDot = text(14f, Palette.DIM, bold = true)
+        linkDot = text(14f, Palette.DIM, bold = true).apply {
+            // tap = fix the bike Wi-Fi when it's the problem: Wi-Fi panel if it's off, else restart it
+            setOnClickListener {
+                if (!BikeState.connected) { // not connected: show the Wi-Fi details, for joining by hand
+                    BikeWifi.saved(context)?.let { (name, pass) ->
+                        Toast.makeText(context, "Bike Wi-Fi: $name\nPassword: $pass\n(BikeScreen joins it by itself once the phones are connected)", Toast.LENGTH_LONG).show()
+                    }
+                    return@setOnClickListener
+                }
+                val why = BikeState.wifiProblem?.takeIf { it.isNotEmpty() } ?: run { showControls(); return@setOnClickListener }
+                Toast.makeText(context, why, Toast.LENGTH_LONG).show()
+                when {
+                    why == BikeWifi.WIFI_OFF -> runCatching { startActivity(Intent(android.provider.Settings.Panel.ACTION_WIFI)) }
+                    // a second failure on ColorOS / One UI / HyperOS: it's the battery or auto-start setting
+                    wifiFails++ >= 1 && PhoneTips.steps(bike = true).isNotEmpty() -> {
+                        Toast.makeText(context, PhoneTips.steps(bike = true).joinToString("\n"), Toast.LENGTH_LONG).show()
+                        PhoneTips.openAppInfo(context)
+                    }
+                    else -> BikeState.restartWifi?.invoke()
+                }
+            }
+        }
         batteryPhone = batteryPill("Phone")
         batteryBike = batteryPill("Bike")
         // Slim top row: time, link, two batteries. Speed and the phone-screen toggle live elsewhere
         // (the row used to overflow in portrait and push the moon off the screen).
-        val status = LinearLayout(this).apply {
+        // the top bar opens Control Center: tap it, or swipe down starting ON it (the very top edge
+        // stays Android's notification shade)
+        val status = object : LinearLayout(this) {
+            private var downY = 0f
+            override fun onInterceptTouchEvent(e: android.view.MotionEvent): Boolean {
+                when (e.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> downY = e.rawY
+                    android.view.MotionEvent.ACTION_MOVE -> if (e.rawY - downY > dp(28)) { showControls(); return true }
+                }
+                return false
+            }
+        }.apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(16), dp(10), dp(16), dp(4))
+            onTap { showControls() }
             addView(clock, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(14) })
             addView(linkDot, LinearLayout.LayoutParams(0, -2, 1f))
             addView(batteryPhone, LinearLayout.LayoutParams(-2, -2).apply { rightMargin = dp(8) })
@@ -333,11 +437,16 @@ class BikeActivity : Activity() {
             letterSpacing = -0.03f; includeFontPadding = false
         }
         navInstruction = text(22f, 0xDD0C0E11.toInt(), lines = 2)
+        navImage = android.widget.ImageView(this).apply {
+            scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
+            visibility = View.GONE
+        }
         navCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.TOP // text rides in the sky, above the road and rider
             background = keyBg(Palette.SIGN, 22)
             setPadding(dp(18), dp(16), dp(24), dp(16))
+            addView(navImage, LinearLayout.LayoutParams(dp(if (landscape) 96 else 112), -1))
             addView(navArrow, LinearLayout.LayoutParams(dp(if (landscape) 96 else 112), -1))
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
@@ -366,26 +475,7 @@ class BikeActivity : Activity() {
             addView(play, LinearLayout.LayoutParams(dp(56), dp(56)).apply { marginEnd = dp(8) })
             addView(roundButton("next", 44, Palette.RAISED) { send("NEXT") }, LinearLayout.LayoutParams(dp(44), dp(44)))
         }
-        // Volume as one rocker, like the switch on a handlebar: + over − in portrait, − | + lying down
-        // in landscape. Each half is a full 44 dp glove target.
-        val volume = LinearLayout(this).apply {
-            orientation = if (landscape) LinearLayout.HORIZONTAL else LinearLayout.VERTICAL
-            background = keyBg(Palette.RAISED, 22)
-            fun half(kind: String, cmd: String, label: String) = Icon(context, kind).apply {
-                tint = Palette.TEXT
-                val p = dp(13); setPadding(p, p, p, p)
-                background = pressable(Color.TRANSPARENT, 22)
-                contentDescription = label
-                onTap { send(cmd) }
-            }
-            fun seam() = View(context).apply { setBackgroundColor(0x22FFFFFF) }
-            val first = if (landscape) half("minus", "VDN", "Volume down") else half("plus", "VUP", "Volume up")
-            val second = if (landscape) half("plus", "VUP", "Volume up") else half("minus", "VDN", "Volume down")
-            addView(first, LinearLayout.LayoutParams(dp(44), dp(44)))
-            addView(seam(), if (landscape) LinearLayout.LayoutParams(dp(1), dp(24)).apply { gravity = Gravity.CENTER_VERTICAL }
-                else LinearLayout.LayoutParams(dp(24), dp(1)).apply { gravity = Gravity.CENTER_HORIZONTAL })
-            addView(second, LinearLayout.LayoutParams(dp(44), dp(44)))
-        }
+        // (no volume rocker here: the bike phone's own volume buttons change the main phone's volume)
         // Landscape's narrow right column: song on top, buttons underneath. Portrait: one row.
         val nowPlaying = LinearLayout(this).apply {
             orientation = if (landscape) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
@@ -394,20 +484,14 @@ class BikeActivity : Activity() {
             if (landscape) {
                 setPadding(dp(16), dp(12), dp(16), dp(12))
                 addView(titleBlock, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-                addView(LinearLayout(context).apply {
-                    gravity = Gravity.CENTER_VERTICAL
-                    addView(controls, LinearLayout.LayoutParams(0, -2, 1f))
-                    addView(volume, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
-                }, LinearLayout.LayoutParams(-1, -2))
+                addView(controls, LinearLayout.LayoutParams(-1, -2))
             } else {
                 setPadding(dp(16), dp(6), dp(8), dp(6))
                 addView(titleBlock, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
                 addView(controls, LinearLayout.LayoutParams(-2, -2))
-                addView(volume, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
             }
         }
-        // landscape: as tall as its content (title + key row); portrait: fits the + / − rocker
-        val mediaHeight = if (landscape) -2 else dp(101)
+        val mediaHeight = if (landscape) -2 else dp(84)
 
         // Pinned apps + All apps + Phone screen, laid out in rows by fillPinned().
         pinnedStrip = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -431,14 +515,26 @@ class BikeActivity : Activity() {
         hero.addView(LinearLayout(this).apply {
             gaugeOverlay = this
             gravity = Gravity.CENTER_VERTICAL
-            addView(cluster(gaugeSize), LinearLayout.LayoutParams(dp(gaugeSize), dp(gaugeSize)))
+            addView(cluster(gaugeSize).apply {
+                // re-level the lean any time (the "Level lean" pill only shows until the first level)
+                setOnLongClickListener { levelLean(); true }
+            }, LinearLayout.LayoutParams(dp(gaugeSize), dp(gaugeSize)))
             addView(LinearLayout(context).apply {
+                smoothBox = this
+                visibility = View.GONE // shown only while moving (see rideTick)
                 orientation = LinearLayout.VERTICAL
                 background = rounded(0xE6121519.toInt(), 12)
                 setPadding(dp(10), dp(4), dp(10), dp(4))
                 minimumWidth = dp(92) // room for "smooth" even when the score is short
                 addView(smoothScore); addView(smoothCaption)
             }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
+            // Turns view: live lean beside the speed (the Vibe view shows it as the rider)
+            leanLive = text(if (landscape) 30f else 28f, Palette.TEXT, bold = true, lines = 1).apply {
+                background = rounded(Palette.GLASS, 16, Palette.HAIRLINE)
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                visibility = View.GONE
+            }
+            addView(leanLive, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(8) })
         }, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
             val m = dp(10); setMargins(m, m, m, m)
         })
@@ -454,7 +550,7 @@ class BikeActivity : Activity() {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER_VERTICAL
                     addView(nowPlaying, LinearLayout.LayoutParams(-1, mediaHeight).apply { bottomMargin = dp(10) })
-                    addView(pinnedStrip, LinearLayout.LayoutParams(-1, -2))
+                    addView(dockWithGrabber(), LinearLayout.LayoutParams(-1, -2))
                 }, LinearLayout.LayoutParams(0, -1, 1f))
             }
         } else {
@@ -463,7 +559,7 @@ class BikeActivity : Activity() {
                 setPadding(dp(12), dp(2), dp(12), dp(12))
                 addView(hero, LinearLayout.LayoutParams(-1, 0, 1f).apply { bottomMargin = dp(10) })
                 addView(nowPlaying, LinearLayout.LayoutParams(-1, mediaHeight).apply { bottomMargin = dp(10) })
-                addView(pinnedStrip, LinearLayout.LayoutParams(-1, dp(92)))
+                addView(dockWithGrabber(), LinearLayout.LayoutParams(-1, dp(112)))
             }
         }
 
@@ -511,11 +607,110 @@ class BikeActivity : Activity() {
 
     // ----- floating control rail -----
 
+    private lateinit var dockHandle: View
+    private var dockOut = false
+    private val tuckDock = Runnable { if (openPkg != null) setDock(false) }
+    private val dimBall = Runnable { dockHandle.animate().alpha(0.45f).setDuration(400).start() }
+    private val BALL = 56
+
+    /** Open the controls menu beside the ball (or close it); it closes itself after a few seconds. */
+    private fun setDock(out: Boolean) {
+        dockOut = out
+        main.removeCallbacks(tuckDock)
+        if (out) {
+            val parent = rail.parent as View
+            val ballOnRight = dockHandle.x + dp(BALL) / 2 > parent.width / 2
+            rail.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+            val w = rail.measuredWidth; val h = rail.measuredHeight
+            rail.x = if (ballOnRight) dockHandle.x - w - dp(10) else dockHandle.x + dp(BALL + 10)
+            rail.y = (dockHandle.y + dp(BALL) / 2 - h / 2).coerceIn(dp(8).toFloat(), (parent.height - h - dp(8)).toFloat().coerceAtLeast(dp(8).toFloat()))
+            rail.visibility = View.VISIBLE
+            rail.alpha = 0f; rail.scaleX = 0.85f; rail.scaleY = 0.85f
+            rail.pivotX = if (ballOnRight) w.toFloat() else 0f; rail.pivotY = h / 2f
+            rail.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(200).setInterpolator(Motion.spring).start()
+            main.postDelayed(tuckDock, 6000)
+        } else {
+            rail.animate().alpha(0f).scaleX(0.85f).scaleY(0.85f).setDuration(150)
+                .withEndAction { if (!dockOut) rail.visibility = View.INVISIBLE }.start()
+        }
+        wakeBall()
+    }
+
+    private fun bumpDock() {
+        main.removeCallbacks(tuckDock)
+        if (dockOut) main.postDelayed(tuckDock, 6000)
+        wakeBall()
+    }
+
+    private fun wakeBall() {
+        main.removeCallbacks(dimBall)
+        dockHandle.animate().alpha(1f).setDuration(120).start()
+        if (!dockOut) main.postDelayed(dimBall, 3000)
+    }
+
+    /** Dragging the ball along the screen edge must not trigger Android's Back swipe. */
+    private fun guardBall() {
+        dockHandle.systemGestureExclusionRects = listOf(android.graphics.Rect(0, 0, dockHandle.width, dockHandle.height))
+    }
+
+    /** Put the ball where the rider left it (side + height are remembered). */
+    private fun placeBall() {
+        val parent = dockHandle.parent as? View ?: return
+        if (parent.height < dp(BALL * 3)) return // not laid out yet (hidden until an app opens)
+        val prefs = getSharedPreferences("bikescreen", MODE_PRIVATE)
+        val right = prefs.getBoolean("ballRight", false) // left by default: Maps keeps its buttons on the right
+        val frac = prefs.getFloat("ballY", 0.5f)
+        val margin = dp(10).toFloat()
+        dockHandle.x = if (right) parent.width - parent.paddingRight - dp(BALL) - margin else parent.paddingLeft + margin
+        dockHandle.y = ((parent.height - dp(BALL)) * frac).coerceIn(margin, parent.height - dp(BALL) - margin)
+        guardBall()
+    }
+
+    /** Drag to move (snaps to the nearest side when let go); a tap without moving opens the menu. */
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private val ballTouch = View.OnTouchListener { v, e ->
+        val parent = v.parent as View
+        when (e.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                v.tag = floatArrayOf(e.rawX, e.rawY, v.x, v.y, 0f); wakeBall()
+            }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                val t = v.tag as FloatArray
+                val dx = e.rawX - t[0]; val dy = e.rawY - t[1]
+                if (t[4] == 0f && dx * dx + dy * dy > dp(8) * dp(8)) { t[4] = 1f; if (dockOut) setDock(false) }
+                if (t[4] == 1f) {
+                    v.x = (t[2] + dx).coerceIn(0f, (parent.width - v.width).toFloat())
+                    v.y = (t[3] + dy).coerceIn(0f, (parent.height - v.height).toFloat())
+                }
+            }
+            android.view.MotionEvent.ACTION_UP -> {
+                val t = v.tag as FloatArray
+                if (t[4] == 0f) {
+                    v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY)
+                    setDock(!dockOut)
+                } else {
+                    val right = v.x + v.width / 2 > parent.width / 2
+                    val margin = dp(10).toFloat()
+                    val x = if (right) parent.width - parent.paddingRight - v.width - margin else parent.paddingLeft + margin
+                    v.animate().x(x).setDuration(220).setInterpolator(Motion.spring).start()
+                    getSharedPreferences("bikescreen", MODE_PRIVATE).edit()
+                        .putBoolean("ballRight", right)
+                        .putFloat("ballY", (v.y / (parent.height - v.height).coerceAtLeast(1)).coerceIn(0f, 1f)).apply()
+                }
+            }
+        }
+        true
+    }
+
     private fun buildRail(): LinearLayout {
-        val r = LinearLayout(this).apply {
-            orientation = if (landscape) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        val r = object : LinearLayout(this) {
+            // any touch on the dock keeps it out a little longer
+            override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean { bumpDock(); return super.dispatchTouchEvent(ev) }
+        }.apply {
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            background = rounded(Palette.CARD, 0) // slim solid gutter, flush to the edge
+            background = glass(30) // floating glass, like the ball
+            elevation = dp(8).toFloat()
             setPadding(dp(5), dp(5), dp(5), dp(5))
         }
         val d = 48
@@ -729,6 +924,7 @@ class BikeActivity : Activity() {
         BikeState.icons[pkg]?.let { railApp.setImageBitmap(it) } ?: railApp.setImageDrawable(null)
         render()
         arrive(appArea)
+        appArea.post { placeBall(); setDock(false) } // just the ball; tap it for controls
     }
 
     /** Black out / light up the main phone (over Bluetooth, so it works from anywhere on the bike). */
@@ -764,7 +960,9 @@ class BikeActivity : Activity() {
             }
             // GPS drifts above walking pace indoors, so only clearly riding hides it; level() itself
             // refuses unless the phone is physically still
-            levelPill?.visibility = if ((BikeState.speed ?: 0) >= LEVEL_MAX_KMH || mapMode) View.GONE else View.VISIBLE
+            val kmh = BikeState.speed ?: 0
+            levelPill?.visibility = View.GONE // Level lean lives in Control Center now
+            smoothBox?.visibility = if (kmh >= RideStats.MOVING_KMH && !mapMode) View.VISIBLE else View.GONE
             main.postDelayed(this, 1000)
         }
     }
@@ -787,7 +985,6 @@ class BikeActivity : Activity() {
             if (!first) {
                 navCard.translationX = dp(70).toFloat(); navCard.alpha = 0f
                 navCard.animate().translationX(0f).alpha(1f).setDuration(480).setInterpolator(Motion.spring).withLayer().start()
-                speedLines.burst()
             }
         }
         val m = Maneuver.meters(step.distance)
@@ -851,7 +1048,12 @@ class BikeActivity : Activity() {
             addView(chipArrow, LinearLayout.LayoutParams(dp(30), dp(30)))
             addView(chipText, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
         }
-        mapToggle = pill("Map", Palette.INK, 14f, Palette.SIGN) { setMapMode(!mapMode) }.apply {
+        mapToggle = pill("Map", Palette.INK, 14f, Palette.SIGN) { openApp(PhoneListener.MAPS) }.apply {
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            elevation = dp(4).toFloat()
+        }
+        // switch between the animated road (Vibe) and a calm turn-by-turn view (Turns)
+        viewToggle = pill(if (turnsMode) "Vibe" else "Turns", Palette.GLASS, 14f, Palette.TEXT) { setTurnsMode(!turnsMode) }.apply {
             setPadding(dp(16), dp(8), dp(16), dp(8))
             elevation = dp(4).toFloat()
         }
@@ -860,13 +1062,13 @@ class BikeActivity : Activity() {
             addView(roadScene, FrameLayout.LayoutParams(-1, -1))
             addView(navCard, FrameLayout.LayoutParams(-1, -1))
             addView(mapHolder, FrameLayout.LayoutParams(-1, -1))
-            // speed lines streak in from the edges over the sign / map
-            speedLines = SpeedLines(context)
-            addView(speedLines, FrameLayout.LayoutParams(-1, -1))
             addView(turnChip, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
                 val m = dp(10); setMargins(m, m, m, m)
             })
-            addView(mapToggle, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+            addView(LinearLayout(context).apply {
+                addView(viewToggle, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
+                addView(mapToggle, LinearLayout.LayoutParams(-2, -2))
+            }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
                 val m = dp(10); setMargins(m, m, m, m)
             })
             // lean angle: park upright and still, tap Level (only while stopped)
@@ -881,48 +1083,48 @@ class BikeActivity : Activity() {
         }
     }
 
-    /** The "episode result" card shown when you stop: slanted title, counting stats, halftone tone. */
+    /** End-of-ride card: one hero (max lean, left | right) over a quiet row of four numbers. */
     private fun buildStopCard(): FrameLayout {
-        fun stat(label: String) = text(if (landscape) 30f else 26f, Palette.TEXT, bold = true, lines = 1).apply {
-            gravity = Gravity.CENTER
-            setShadowLayer(0.01f, dp(2).toFloat(), dp(2).toFloat(), 0xFF0A0B0D.toInt())
-            tag = label
+        fun num(size: Float) = text(size, Palette.TEXT, bold = true, lines = 1).apply { gravity = Gravity.CENTER }
+        fun label(s: String) = text(12f, Palette.DIM).apply { text = s; gravity = Gravity.CENTER }
+        stopVerdict = text(20f, Palette.TEXT, bold = true, lines = 1)
+        stopLeanL = num(if (landscape) 54f else 48f)
+        stopLeanR = num(if (landscape) 54f else 48f)
+        stopTop = num(22f); stopSmooth = num(22f); stopTime = num(22f); stopHarsh = num(22f)
+        stopLean = stopLeanR // the old single field now means "right"; left has its own
+        fun cell(v: TextView, l: String) = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+            addView(v); addView(label(l))
         }
-        stopVerdict = text(if (landscape) 34f else 30f, Palette.SIGN, bold = true, lines = 1).apply {
+        val hero = LinearLayout(this).apply {
             gravity = Gravity.CENTER
-            rotation = -4f // the slanted title of a 90s eyecatch
-            setShadowLayer(0.01f, dp(3).toFloat(), dp(4).toFloat(), 0xFF0A0B0D.toInt())
+            addView(cell(stopLeanL, "left"), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(text(13f, Palette.DIM).apply { text = "max lean"; gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(-2, -2).apply { setMargins(dp(6), 0, dp(6), dp(14)) })
+            addView(cell(stopLeanR, "right"), LinearLayout.LayoutParams(0, -2, 1f))
         }
-        stopTop = stat("Top km/h"); stopSmooth = stat("Smooth"); stopTime = stat("Minutes"); stopLean = stat("Max lean°")
-        fun col(v: TextView) = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            addView(v)
-            addView(text(12f, Palette.DIM, bold = true).apply { text = v.tag as String; gravity = Gravity.CENTER })
+        stopHero = hero
+        val row = LinearLayout(this).apply {
+            addView(cell(stopTop, "top km/h"), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(cell(stopSmooth, "smooth"), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(cell(stopTime, "minutes"), LinearLayout.LayoutParams(0, -2, 1f))
+            addView(cell(stopHarsh, "harsh"), LinearLayout.LayoutParams(0, -2, 1f))
         }
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(22), dp(16), dp(22), dp(18))
-            addView(stopVerdict, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dp(12) })
-            addView(LinearLayout(context).apply {
-                addView(col(stopTop), LinearLayout.LayoutParams(dp(80), -2))
-                addView(col(stopSmooth), LinearLayout.LayoutParams(dp(80), -2))
-                addView(col(stopTime), LinearLayout.LayoutParams(dp(80), -2))
-                addView(col(stopLean), LinearLayout.LayoutParams(dp(80), -2)) // hidden until the lean is levelled
-            })
+            setPadding(dp(24), dp(20), dp(24), dp(22))
+            addView(stopVerdict, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+            addView(hero, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
+            addView(View(context).apply { setBackgroundColor(Palette.HAIRLINE) }, LinearLayout.LayoutParams(-1, maxOf(1, dp(1) / 2)))
+            addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
         }
         return FrameLayout(this).apply {
-            // ink-outlined cel panel over a halftone screen-tone
-            background = android.graphics.drawable.LayerDrawable(arrayOf(
-                GradientDrawable().apply { setColor(0xF2121519.toInt()); cornerRadius = dp(20).toFloat(); setStroke(dp(3), 0xFF0A0B0D.toInt()) },
-                Halftone(0x33FFC629, resources.displayMetrics.density),
-            ))
-            elevation = dp(10).toFloat()
+            background = glass(28)
+            elevation = dp(12).toFloat()
             visibility = View.GONE
             isClickable = true
             setOnClickListener { hideStopCard() }
-            addView(panel)
+            addView(panel, FrameLayout.LayoutParams(dp(if (landscape) 420 else 330), -2))
         }
     }
 
@@ -930,22 +1132,245 @@ class BikeActivity : Activity() {
         val st = rideStats
         stopVerdict.text = st.verdict()
         stopCard.visibility = View.VISIBLE
-        stopCard.alpha = 0f; stopCard.scaleX = 0.82f; stopCard.scaleY = 0.82f; stopCard.rotation = 3f
-        stopCard.animate().alpha(1f).scaleX(1f).scaleY(1f).rotation(0f)
-            .setDuration(520).setInterpolator(Motion.spring).withLayer().start()
-        stopCard.impactFlash()
-        speedLines.burst()
+        stopCard.alpha = 0f; stopCard.scaleX = 0.94f; stopCard.scaleY = 0.94f
+        stopCard.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(420).setInterpolator(Motion.spring).withLayer().start()
         countUp(stopTop, st.topKmh)
         countUp(stopSmooth, st.smooth)
         countUp(stopTime, (st.movingMs / 60_000L).toInt())
-        val maxLean = maxOf(st.maxLeanLeft, st.maxLeanRight)
-        (stopLean.parent as View).visibility = if (maxLean > 0) View.VISIBLE else View.GONE
-        countUp(stopLean, maxLean)
+        countUp(stopHarsh, st.harshEvents)
+        // the hero only when lean was measured (needs Level once); otherwise the numbers carry the card
+        stopHero.visibility = if (maxOf(st.maxLeanLeft, st.maxLeanRight) > 0) View.VISIBLE else View.GONE
+        countUp(stopLeanL, st.maxLeanLeft, "°")
+        countUp(stopLeanR, st.maxLeanRight, "°")
+        logRide()
         main.removeCallbacks(hideStop)
         main.postDelayed(hideStop, 12_000)
     }
 
     private val hideStop = Runnable { hideStopCard() }
+
+    private fun logRide() {
+        val st = rideStats
+        if (rideStart == 0L) rideStart = System.currentTimeMillis() - st.movingMs
+        val ride = RideLog.Ride(rideStart, (st.movingMs / 60_000L).toInt(), st.topKmh, st.smooth,
+            st.maxLeanLeft, st.maxLeanRight, st.harshEvents)
+        Thread { RideLog.save(applicationContext, ride) }.start()
+    }
+
+    /** Ride history on the bike: newest first, with Clear (tap twice). */
+    private fun showRides() {
+        val rides = RideLog.all(this).sortedByDescending { it.start }
+        val fmt = java.text.SimpleDateFormat("EEE d MMM, HH:mm", java.util.Locale.getDefault())
+        val overlay = FrameLayout(this).apply { setBackgroundColor(Palette.BG); isClickable = true } // its own screen
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(28), dp(20), dp(24)) }
+        list.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(text(28f, bold = true).apply { text = "Rides" }, LinearLayout.LayoutParams(0, -2, 1f))
+            var armed = false
+            if (rides.isNotEmpty()) addView(pill("Clear", Palette.RAISED, 15f, Palette.RED) {
+                if (!armed) { armed = true; Toast.makeText(context, "Tap Clear again to delete all rides", Toast.LENGTH_SHORT).show() }
+                else { RideLog.clear(context); root.removeView(overlay) }
+            }, LinearLayout.LayoutParams(-2, dp(44)).apply { marginEnd = dp(8) })
+            addView(pill("Done", Palette.SIGN, 15f, Palette.INK) { root.removeView(overlay) }, LinearLayout.LayoutParams(-2, dp(44)))
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        if (rides.isEmpty()) list.addView(text(16f, Palette.DIM, lines = 3).apply {
+            text = "No rides yet. Each ride is saved here when you stop after riding for a minute."
+        })
+        rides.forEach { r ->
+            list.addView(card().apply {
+                addView(text(15f, Palette.DIM).apply { text = fmt.format(java.util.Date(r.start)) })
+                addView(text(20f, bold = true, lines = 2).apply {
+                    text = "${r.minutes} min · ${r.topKmh} km/h top · smooth ${r.smooth}" +
+                        if (r.leanLeft + r.leanRight > 0) "\nlean ${r.leanLeft}° left · ${r.leanRight}° right" else ""
+                    setPadding(0, dp(4), 0, 0)
+                })
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        }
+        overlay.addView(ScrollView(this).apply { addView(list) }, FrameLayout.LayoutParams(-1, -1))
+        root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
+    }
+
+    /** The dock with a grabber under it: tap the grabber, or swipe up starting on the icons, for all apps. */
+    private fun dockWithGrabber(): View {
+        val wrap = object : LinearLayout(this) {
+            private var downY = 0f
+            override fun onInterceptTouchEvent(e: android.view.MotionEvent): Boolean {
+                when (e.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> downY = e.rawY
+                    android.view.MotionEvent.ACTION_MOVE -> if (downY - e.rawY > dp(36)) { openLauncher(); return true }
+                }
+                return false
+            }
+        }
+        wrap.orientation = LinearLayout.VERTICAL
+        wrap.addView(pinnedStrip, LinearLayout.LayoutParams(-1, 0, 1f))
+        wrap.addView(FrameLayout(this).apply {
+            contentDescription = "All apps"
+            onTap { openLauncher() }
+            addView(View(context).apply { background = rounded(0x66FFFFFF, 3) },
+                FrameLayout.LayoutParams(dp(44), dp(5), Gravity.CENTER))
+        }, LinearLayout.LayoutParams(-1, dp(20)))
+        return wrap
+    }
+
+    // ---------- Control Center (tap the top bar) ----------
+    private var controls: View? = null
+    private var ccMoon: Icon? = null
+    private var ccMoonSub: TextView? = null
+    private val closeControls = Runnable { hideControls() }
+
+    private fun showControls() {
+        if (controls != null) return
+        fun tile(icon: View, title: String, sub: TextView, action: () -> Unit) = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rounded(Palette.RAISED, 22)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+            addView(icon, LinearLayout.LayoutParams(dp(30), dp(30)))
+            addView(text(16f, bold = true).apply { text = title; setPadding(0, dp(8), 0, 0) })
+            addView(sub)
+            onTap { action(); bumpControls() }
+        }
+        fun sub(t: String) = text(13f, Palette.DIM, lines = 2).apply { text = t }
+        val moon = Icon(this, "moon").apply { tint = if (BikeState.phoneDark) Palette.SIGN else Palette.TEXT }
+        val moonSub = sub(if (BikeState.phoneDark) "Off" else "On")
+        ccMoon = moon; ccMoonSub = moonSub
+        val modeSub = sub(PowerMode.chosen.label)
+        val grid = android.widget.GridLayout(this).apply { columnCount = 2 }
+        fun cell(v: View) = android.widget.GridLayout.LayoutParams(
+            android.widget.GridLayout.spec(android.widget.GridLayout.UNDEFINED, 1f),
+            android.widget.GridLayout.spec(android.widget.GridLayout.UNDEFINED, 1f)).apply {
+            width = 0; val m = dp(5); setMargins(m, m, m, m)
+        }.also { grid.addView(v, it) }
+        cell(tile(moon, "Phone screen", moonSub) { togglePhoneScreen() })
+        cell(tile(Icon(this, "turn_straight").apply { tint = Palette.TEXT }, "Battery", modeSub) {
+            val m = PowerMode.next(this); modeSub.text = m.label
+            Toast.makeText(this, "${m.label}: ${m.about}", Toast.LENGTH_SHORT).show()
+            applyPower(); render()
+        })
+        cell(tile(Icon(this, "turn_arrive").apply { tint = Palette.TEXT }, "Rides", sub("History")) { hideControls(); showRides() })
+        cell(tile(Icon(this, "turn_uturn").apply { tint = Palette.TEXT }, "Level lean", sub("Bike upright and still")) { levelLean() })
+        cell(tile(Icon(this, "turn_arrive").apply { tint = Palette.TEXT }, "Check connection", sub("Test every link")) { hideControls(); showSelfCheck() })
+        val volume = LinearLayout(this).apply {
+            background = rounded(Palette.RAISED, 22)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            addView(roundButton("minus", 52, Palette.CARD) { send("VDN"); bumpControls() }, LinearLayout.LayoutParams(dp(52), dp(52)))
+            addView(text(16f, bold = true).apply { text = "Volume"; gravity = Gravity.CENTER }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(roundButton("plus", 52, Palette.CARD) { send("VUP"); bumpControls() }, LinearLayout.LayoutParams(dp(52), dp(52)))
+        }
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = glass(30)
+            elevation = dp(16).toFloat()
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            isClickable = true // taps inside don't close it
+            addView(grid, LinearLayout.LayoutParams(-1, -2))
+            addView(volume, LinearLayout.LayoutParams(-1, -2).apply { val m = dp(5); setMargins(m, m, m, m) })
+        }
+        val scrim = FrameLayout(this).apply {
+            setBackgroundColor(0x66000000)
+            isClickable = true
+            setOnClickListener { hideControls() } // tap outside closes
+            addView(panel, FrameLayout.LayoutParams(dp(if (landscape) 420 else 360), -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                topMargin = dp(12)
+            })
+        }
+        root.addView(scrim, FrameLayout.LayoutParams(-1, -1))
+        controls = scrim
+        panel.translationY = -dp(40).toFloat(); panel.alpha = 0f
+        panel.animate().translationY(0f).alpha(1f).setDuration(260).setInterpolator(Motion.spring).start()
+        bumpControls()
+    }
+
+    /** Self-check: test each link for real, show ✓ / ✗ with what to do. */
+    private fun showSelfCheck() {
+        val overlay = FrameLayout(this).apply { setBackgroundColor(Palette.BG); isClickable = true }
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(28), dp(20), dp(24)) }
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        fun runIt() {
+            rows.removeAllViews()
+            rows.addView(text(16f, Palette.DIM).apply { text = "Testing…" })
+            Thread {
+                val results = SelfCheck.run()
+                main.post {
+                    rows.removeAllViews()
+                    results.forEach { r ->
+                        rows.addView(card(vertical = false).apply {
+                            gravity = Gravity.CENTER_VERTICAL
+                            addView(text(24f, if (r.ok) Palette.GREEN else Palette.AMBER, bold = true).apply {
+                                text = if (r.ok) "✓" else "!"; gravity = Gravity.CENTER
+                            }, LinearLayout.LayoutParams(dp(36), -2))
+                            addView(LinearLayout(context).apply {
+                                orientation = LinearLayout.VERTICAL
+                                addView(text(17f, bold = true).apply { text = r.name })
+                                addView(text(14f, Palette.DIM, lines = 4).apply { text = r.detail })
+                            }, LinearLayout.LayoutParams(0, -2, 1f))
+                        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+                    }
+                }
+            }.start()
+        }
+        list.addView(LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            addView(text(28f, bold = true).apply { text = "Connection" }, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(pill("Done", Palette.SIGN, 15f, Palette.INK) { root.removeView(overlay) }, LinearLayout.LayoutParams(-2, dp(44)))
+        }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+        list.addView(rows, LinearLayout.LayoutParams(-1, -2))
+        list.addView(LinearLayout(this).apply {
+            addView(pill("Test again", Palette.RAISED, 15f) { runIt() }, LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) })
+            addView(pill("Restart bike Wi-Fi", Palette.RAISED, 15f) {
+                BikeState.restartWifi?.invoke()
+                Toast.makeText(this@BikeActivity, "Restarting the bike Wi-Fi… test again in 10 s", Toast.LENGTH_LONG).show()
+            }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        overlay.addView(ScrollView(this).apply { addView(list) }, FrameLayout.LayoutParams(-1, -1))
+        root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
+        runIt()
+    }
+
+    private fun bumpControls() { main.removeCallbacks(closeControls); main.postDelayed(closeControls, 8000) }
+
+    private fun hideControls() {
+        val c = controls ?: return
+        controls = null; ccMoon = null; ccMoonSub = null
+        main.removeCallbacks(closeControls)
+        c.animate().alpha(0f).setDuration(160).withEndAction { root.removeView(c) }.start()
+    }
+
+    // ---------- Vibe (animated road) or Turns (just the next turn) ----------
+    private var turnsMode = false
+
+    /** Turns: one centred column (big arrow, huge distance, street) below the pills. Vibe: the sign row. */
+    private fun applyNavLayout() {
+        val text = navDist.parent as LinearLayout
+        if (turnsMode) {
+            navCard.orientation = LinearLayout.VERTICAL
+            navCard.gravity = Gravity.CENTER_HORIZONTAL
+            navCard.setPadding(dp(20), dp(72), dp(20), dp(16)) // clear of the Vibe / Map pills
+            navArrow.layoutParams = LinearLayout.LayoutParams(dp(if (landscape) 150 else 190), dp(if (landscape) 150 else 190))
+            navImage.layoutParams = LinearLayout.LayoutParams(dp(if (landscape) 150 else 190), dp(if (landscape) 150 else 190))
+            text.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) }
+            text.gravity = Gravity.CENTER_HORIZONTAL
+            navDist.gravity = Gravity.CENTER; navInstruction.gravity = Gravity.CENTER
+        } else {
+            navCard.orientation = LinearLayout.HORIZONTAL
+            navCard.gravity = Gravity.TOP
+            navCard.setPadding(dp(18), dp(16), dp(24), dp(16))
+            navArrow.layoutParams = LinearLayout.LayoutParams(dp(if (landscape) 96 else 112), -1)
+            navImage.layoutParams = LinearLayout.LayoutParams(dp(if (landscape) 96 else 112), -1)
+            text.layoutParams = LinearLayout.LayoutParams(0, -1, 1f).apply { leftMargin = dp(10); rightMargin = dp(72) }
+            text.gravity = Gravity.TOP
+            navDist.gravity = Gravity.START; navInstruction.gravity = Gravity.START
+        }
+    }
+
+    private fun setTurnsMode(on: Boolean) {
+        turnsMode = on
+        applyNavLayout()
+        getSharedPreferences("bikescreen", MODE_PRIVATE).edit().putBoolean("turnsMode", on).apply()
+        viewToggle.text = if (on) "Vibe" else "Turns"
+        render()
+    }
 
     private fun hideStopCard() {
         if (stopCard.visibility != View.VISIBLE) return
@@ -954,11 +1379,11 @@ class BikeActivity : Activity() {
     }
 
     /** Numbers tick up from zero — the score-tally beat. */
-    private fun countUp(v: TextView, to: Int) {
+    private fun countUp(v: TextView, to: Int, unit: String = "") {
         android.animation.ValueAnimator.ofInt(0, to).apply {
             duration = 900
             interpolator = Motion.arrive
-            addUpdateListener { v.text = (it.animatedValue as Int).toString() }
+            addUpdateListener { v.text = "${it.animatedValue as Int}$unit" }
             start()
         }
     }
@@ -1011,18 +1436,17 @@ class BikeActivity : Activity() {
         // Portrait: one row of 5 (3 pins + All apps + Phone screen). Landscape: rows of 3.
         // landscape: two rows of 4 always fit under the music card
         val columns = if (landscape) 4 else 5
-        val pins = BikeState.catalog.pins.mapNotNull { BikeState.catalog.apps[it] }.take(if (landscape) 6 else 3)
+        // apps only (Apple's rule): 5 in portrait, two rows of 4 in landscape; controls live in Control Center
+        val pins = BikeState.catalog.pins.mapNotNull { BikeState.catalog.apps[it] }.take(if (landscape) 8 else 5)
         val cells = ArrayList<View>()
         pins.forEach { app ->
             cells += cell(appIcon(app), app.label, { openApp(app.pkg) }, {
                 BikeState.catalog.togglePin(app.pkg); AppStore.savePrefs(); fillPinned()
             })
         }
-        cells += cell(Icon(this, "grid").apply { tint = Palette.TEXT }, "All apps", { openLauncher() })
-        // phone screen on/off lives here now, so it's never pushed off a crowded top row
-        val moon = Icon(this, "moon").apply { tint = if (BikeState.phoneDark) Palette.SIGN else Palette.TEXT }
-        homeMoon = moon
-        cells += cell(moon, "Phone screen", { togglePhoneScreen() })
+        if (cells.isEmpty()) { // nothing docked yet: say how
+            cells += cell(Icon(this, "grid").apply { tint = Palette.TEXT }, "Add apps", { openLauncher() })
+        }
 
         cells.chunked(columns).forEach { rowCells ->
             pinnedStrip.addView(LinearLayout(this).apply {
@@ -1055,18 +1479,31 @@ class BikeActivity : Activity() {
         navCard.visibility = if (mapOnHome) View.INVISIBLE else View.VISIBLE
         mapToggle.visibility = if (s.connected && s.projection != null) View.VISIBLE else View.GONE
         gaugeOverlay?.visibility = if (mapMode) View.GONE else View.VISIBLE
-        mapToggle.text = if (mapMode) "Turns" else "Map"
+        mapToggle.text = "Map"
         appStage.visibility = if (openPkg != null && !live) View.VISIBLE else View.GONE
         appStageNote.text = if (s.projection == null)
             "Your phone isn't sharing its apps yet.\nOn the main phone, tap the BikeScreen notification and choose Start."
         else screen.note
 
         // status row
-        linkDot.text = if (s.connected) "● Connected" else "○ ${s.status}"
-        linkDot.setTextColor(if (s.connected) Palette.GREEN else Palette.AMBER)
+        val wifiBad = s.connected && !s.wifiProblem.isNullOrEmpty()
+        linkDot.text = when {
+            !s.connected -> "○ Not connected" // the big heading says what to do
+            wifiBad -> "⚠ Bike Wi-Fi: tap to fix"
+            s.wifiProblem == null -> "● Connected · Wi-Fi starting…"
+            else -> "● Connected"
+        }
+        linkDot.setTextColor(if (s.connected && !wifiBad) Palette.GREEN else Palette.AMBER)
         val mb = s.mainBattery
         setBattery(batteryPhone, "Phone", mb?.let { it.getOrElse(1) { "?" } + "%" + if (it.getOrNull(2) == "1") "⚡" else "" } ?: "--")
         setBattery(batteryBike, "Bike", bikeBattery)
+        // rooted + on the charger: say the battery is resting ("Bike 75% · charger power" / "· cooling")
+        when (ChargeHold.state) {
+            "On charger power" -> batteryBike.text = "${batteryBike.text} · charger power"
+            "Cooling" -> batteryBike.text = "${batteryBike.text} · cooling"
+        }
+        // a mode you picked yourself rides along ("Bike 64% · Saver"); Auto stays quiet
+        if (PowerMode.chosen != PowerMode.Mode.AUTO) batteryBike.text = "${batteryBike.text} · ${PowerMode.chosen.label}"
 
         // the road sign
         if (!s.connected) {
@@ -1085,7 +1522,7 @@ class BikeActivity : Activity() {
                 intArrayOf(0xB3000000.toInt(), 0x66000000, 0x00000000, 0x00000000))
             // on the live map the scene is covered: hide it (it stops drawing, saving battery) and the
             // gauge overlay with it, so nothing sits on top of the map
-            roadScene.visibility = if (mapMode) View.GONE else View.VISIBLE
+            roadScene.visibility = if (mapMode || turnsMode) View.GONE else View.VISIBLE
             navDist.setTextColor(Palette.TEXT); navInstruction.setTextColor(0xE6ECEEF0.toInt())
             navArrow.tint = Palette.TEXT
             val nav = s.nav
@@ -1095,11 +1532,19 @@ class BikeActivity : Activity() {
                 navDist.maxLines = 1
                 navDist.textSize = 34f
                 navDist.text = "Ready to ride"
-                navInstruction.text = "Tap Map for the live map"
+                navInstruction.text = ""
             } else {
-                val step = Maneuver.parse(nav.getOrElse(1) { "" }, nav.getOrElse(2) { "" })
+                val parsed = Maneuver.parse(nav.getOrElse(1) { "" }, nav.getOrElse(2) { "" })
+                // the main phone sends the direction (from the words, or Maps' arrow shape in any language)
+                val sent = nav.getOrNull(3)?.let { runCatching { Maneuver.Kind.valueOf(it) }.getOrNull() }
+                val step = if (parsed.kind == Maneuver.Kind.NONE && sent != null) parsed.copy(kind = sent) else parsed
                 animateTurn(step)
-                navArrow.visibility = View.GONE // the road bends and the roadside chevron shows the way
+                // Vibe: the road bends and the roadside chevron shows the way; Turns: a big arrow
+                // Turns: Google Maps' own arrow picture when we have it (right in every language)
+                val mapsArrow = BikeState.icons[NavArrow.KEY]
+                navImage.setImageBitmap(mapsArrow)
+                navImage.visibility = if (turnsMode && mapsArrow != null) View.VISIBLE else View.GONE
+                navArrow.visibility = if (turnsMode && mapsArrow == null) View.VISIBLE else View.GONE
                 navArrow.kind = "turn_" + step.kind.name.lowercase()
                 if (step.distance.isNotEmpty()) {
                     navDist.maxLines = 1
@@ -1135,6 +1580,8 @@ class BikeActivity : Activity() {
         val glow = if (s.phoneDark) Palette.SIGN else Palette.TEXT
         (railMoon as? Icon)?.tint = glow
         (homeMoon as? Icon)?.tint = glow
+        ccMoon?.tint = glow
+        ccMoonSub?.text = if (s.phoneDark) "Off" else "On"
         val was = lastPhoneDark
         if (was != null && was != s.phoneDark) {
             Toast.makeText(this, if (s.phoneDark) "Phone screen off" else "Phone screen is on", Toast.LENGTH_SHORT).show()
@@ -1148,8 +1595,7 @@ class BikeActivity : Activity() {
         gauge.setSpeed(kmh, profile.gaugeMax)
         roadScene.speed = ((kmh ?: 0).toFloat() / profile.gaugeMax).coerceIn(0f, 1f)
         roadScene.measuredLean = BikeState.lean?.toFloat() ?: leanEst.lean.takeIf { leanEst.calibrated }
-        // speed lines grow with speed (as a share of this bike's range), only while actually moving
-        speedLines.setIntensity(if (kmh != null && kmh >= RideStats.MOVING_KMH && openPkg == null) kmh.toFloat() / profile.gaugeMax * 0.9f else 0f)
+        showLean(BikeState.lean?.toFloat() ?: leanEst.lean.takeIf { leanEst.calibrated })
         speedView.setTextColor(if (kmh == null) Palette.DIM else Palette.TEXT) // dim 0 until GPS has a fix
         speedView.visibility = if (kmh == null && !landscape) View.GONE else View.VISIBLE
         railSpeed.text = kmh?.let { "$it km/h" } ?: ""

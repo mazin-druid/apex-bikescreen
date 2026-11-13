@@ -108,7 +108,11 @@ object SelfAdb {
                 wirelessDebugging(ctx)
                 port = discover(ctx, AdbMdns.SERVICE_TYPE_TLS_CONNECT, 8000)
             }
-            if (port < 0) return "Wireless debugging isn't on. Is the phone on the bike's Wi-Fi?"
+            if (port < 0) {
+                // can't replace it right now, but a helper from the previous install still works
+                if (control(secret, "PING")?.startsWith("ok ") == true) return null
+                return "Wireless debugging isn't on. Is the phone on the bike's Wi-Fi?"
+            }
             if (!adb.connect("127.0.0.1", port)) return "This phone refused the connection. Pair again."
             // Stop any older helper first (other version, or one from before an app update). The
             // pattern's [n] keeps pkill from matching this very shell command.

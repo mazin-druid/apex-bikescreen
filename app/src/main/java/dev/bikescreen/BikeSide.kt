@@ -67,6 +67,7 @@ class BikeLinkService : Service() {
             pump()
         }
         registerReceiver(btState, IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED))
+        BikeState.restartWifi = { if (BikeState.connected) { BikeWifi.stop(); startWifi() } }
         if (bt.adapter?.isEnabled == true) openServer() else status("Turn on Bluetooth")
     }
 
@@ -75,6 +76,8 @@ class BikeLinkService : Service() {
         runCatching { unregisterReceiver(btState) }
         stopAdvertising()
         BikeWifi.stop()
+        BikeState.restartWifi = null
+        BikeState.wifiProblem = null
         server?.close()
         server = null
         BikeState.send = null
@@ -82,6 +85,23 @@ class BikeLinkService : Service() {
         BikeState.status = "Stopped"
         BikeState.changed()
         super.onDestroy()
+    }
+
+    /** Start (or restart) the bike Wi-Fi; a few retries, because ColorOS often says BUSY at first. */
+    private fun startWifi(attempt: Int = 1) {
+        BikeState.wifiProblem = null; BikeState.changed()
+        BikeWifi.start(this, { name, pass ->
+            BikeState.wifiProblem = ""
+            BikeState.changed()
+            BikeState.send?.invoke("H|$name|$pass")
+        }, { why ->
+            if (attempt < 3 && BikeWifi.retryable(why)) {
+                handler.postDelayed({ startWifi(attempt + 1) }, 2000L * attempt)
+            } else {
+                BikeState.wifiProblem = why
+                BikeState.changed()
+            }
+        })
     }
 
     private fun status(text: String) {
@@ -167,7 +187,7 @@ class BikeLinkService : Service() {
                     status("Connected")
                     BikeState.send?.invoke("APPS") // refresh the main phone's app list every connection
                     // start the private Wi-Fi and hand its details to the main phone (like a car unit)
-                    BikeWifi.start(this@BikeLinkService, { name, pass -> BikeState.send?.invoke("H|$name|$pass") }, { status(it) })
+                    startWifi()
                     pump()
                 } else if (device == phone) {
                     lost()

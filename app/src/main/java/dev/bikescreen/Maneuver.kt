@@ -48,6 +48,8 @@ object Maneuver {
             "u-turn" in s || "uturn" in s -> Kind.UTURN
             "roundabout" in s -> Kind.ROUNDABOUT
             "arriv" in s || "destination" in s -> Kind.ARRIVE
+            // the verb decides before any "left"/"right" in a street name ("Head north on Left Bank Rd")
+            s.startsWith("head ") || s.startsWith("continue") || s.startsWith("merge") -> Kind.STRAIGHT
             else -> {
                 // "Turn right onto Left Ave": the first direction word is the manoeuvre
                 val l = LEFT.find(s)?.range?.first ?: Int.MAX_VALUE
@@ -55,7 +57,7 @@ object Maneuver {
                 when {
                     l < r -> Kind.LEFT
                     r < l -> Kind.RIGHT
-                    "straight" in s || "continue" in s || s.startsWith("head ") -> Kind.STRAIGHT
+                    "straight" in s || "continue" in s || "exit" in s || "merge" in s -> Kind.STRAIGHT
                     else -> Kind.NONE
                 }
             }

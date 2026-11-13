@@ -53,4 +53,27 @@ class ManeuverTest {
             Maneuver.parse("Rerouting…", "")
         )
     }
+
+    /** Phrasings Google Maps actually uses (English); each must give the right board. */
+    @Test fun googleMapsPhrasings() {
+        val cases = mapOf(
+            "Turn left onto MG Rd" to Maneuver.Kind.LEFT,
+            "Sharp right onto Link Rd" to Maneuver.Kind.RIGHT,
+            "Slight left toward Thane" to Maneuver.Kind.LEFT,
+            "Keep left at the fork" to Maneuver.Kind.LEFT,
+            "Keep right to continue on Western Express Hwy" to Maneuver.Kind.RIGHT,
+            "Turn right to stay on LBS Marg" to Maneuver.Kind.RIGHT,
+            "Take the ramp on the left to Eastern Express Hwy" to Maneuver.Kind.LEFT,
+            "At the roundabout, take the 2nd exit onto JVLR" to Maneuver.Kind.ROUNDABOUT,
+            "Make a U-turn" to Maneuver.Kind.UTURN,
+            "Your destination is on the right" to Maneuver.Kind.ARRIVE,
+            "Head southwest on Kanjur Village Rd" to Maneuver.Kind.STRAIGHT,
+            "Head north on Left Bank Rd" to Maneuver.Kind.STRAIGHT,
+            "Continue onto Eastern Express Hwy" to Maneuver.Kind.STRAIGHT,
+            "Continue straight to stay on LBS Marg" to Maneuver.Kind.STRAIGHT,
+            "Merge onto Eastern Express Hwy" to Maneuver.Kind.STRAIGHT,
+            "Take the exit toward Thane" to Maneuver.Kind.STRAIGHT,
+        )
+        cases.forEach { (text, want) -> assertEquals(text, want, Maneuver.kind(text)) }
+    }
 }

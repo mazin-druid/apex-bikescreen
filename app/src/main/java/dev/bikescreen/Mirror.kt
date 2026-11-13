@@ -156,6 +156,7 @@ class MirrorService : Service() {
         if (hello.size < 5 || hello[0] != "HELLO" || hello[1] != ProjectionHost.secret) return
         val boxW = hello[2].toIntOrNull() ?: return
         val boxH = hello[3].toIntOrNull() ?: return
+        val fps = (hello.getOrNull(5)?.toIntOrNull() ?: 60).coerceIn(15, 60) // the bike's battery mode
 
         // fit the phone's screen into the bike's stage, keeping its shape
         val bounds = getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
@@ -169,10 +170,13 @@ class MirrorService : Service() {
         val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
         codec.configure(MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, 5_000_000)
-            setInteger(MediaFormat.KEY_FRAME_RATE, 30)
+            setInteger(MediaFormat.KEY_BIT_RATE, 8_000_000)
+            setInteger(MediaFormat.KEY_FRAME_RATE, fps)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 2)
-            setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, 30f)
+            setFloat(MediaFormat.KEY_MAX_FPS_TO_ENCODER, fps.toFloat())
+            setInteger(MediaFormat.KEY_PRIORITY, 0) // realtime, low latency: same as the helper's stream
+            setInteger(MediaFormat.KEY_LATENCY, 1)
+            setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000)
         }, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         val surface = codec.createInputSurface()
         codec.start()

@@ -178,14 +178,26 @@ object ProjectionHost {
     }
 
     /** This phone's IPv4 addresses on Wi-Fi / hotspot interfaces (mobile data excluded). */
-    private fun addresses(): List<String> = runCatching {
-        NetworkInterface.getNetworkInterfaces().toList()
-            .filter { it.isUp && !it.isLoopback && !it.name.startsWith("rmnet") && !it.name.startsWith("ccmni") }
-            .flatMap { it.inetAddresses.toList() }
-            .filterIsInstance<Inet4Address>()
-            .mapNotNull { it.hostAddress }
-            .sortedByDescending { it.startsWith("192.168.49.") } // the bike's private Wi-Fi first
-    }.getOrDefault(emptyList())
+    private fun addresses(): List<String> {
+        // 1. Exactly the address Android gave us on the bike's network (what the bike can reach).
+        val onBike = runCatching {
+            val n = MainWifi.network ?: return@runCatching emptyList<String>()
+            val cm = appCtx?.getSystemService(android.net.ConnectivityManager::class.java) ?: return@runCatching emptyList<String>()
+            cm.getLinkProperties(n)?.linkAddresses.orEmpty().map { it.address }
+                .filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress }
+        }.getOrDefault(emptyList())
+        if (onBike.isNotEmpty()) return onBike
+        // 2. Fallback: real Wi-Fi interfaces only. Never virtual ones (ColorOS "vgate0", VPN "tun"),
+        //    whose addresses the bike can't reach: advertising one of those left the bike unable to connect.
+        return runCatching {
+            NetworkInterface.getNetworkInterfaces().toList()
+                .filter { it.isUp && !it.isLoopback && (it.name.startsWith("wlan") || it.name.startsWith("p2p") || it.name.startsWith("swlan")) }
+                .flatMap { it.inetAddresses.toList() }
+                .filterIsInstance<Inet4Address>()
+                .mapNotNull { it.hostAddress }
+                .sortedByDescending { it.startsWith("192.168.49.") } // stock Android's Wi-Fi Direct range first
+        }.getOrDefault(emptyList())
+    }
 }
 
 /**
