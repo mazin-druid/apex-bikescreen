@@ -1119,7 +1119,7 @@ class BikeActivity : Activity() {
             addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
         }
         return FrameLayout(this).apply {
-            background = glass(28)
+            background = sheet(28) // near-solid: the turn text behind must not show through the numbers
             elevation = dp(12).toFloat()
             visibility = View.GONE
             isClickable = true
@@ -1260,7 +1260,7 @@ class BikeActivity : Activity() {
         }
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = glass(30)
+            background = sheet(30) // tiles with text: near-solid
             elevation = dp(16).toFloat()
             setPadding(dp(12), dp(12), dp(12), dp(12))
             isClickable = true // taps inside don't close it
@@ -1596,10 +1596,12 @@ class BikeActivity : Activity() {
         roadScene.speed = ((kmh ?: 0).toFloat() / profile.gaugeMax).coerceIn(0f, 1f)
         roadScene.measuredLean = BikeState.lean?.toFloat() ?: leanEst.lean.takeIf { leanEst.calibrated }
         showLean(BikeState.lean?.toFloat() ?: leanEst.lean.takeIf { leanEst.calibrated })
+        BikeState.lean?.let { rideStats.lean(it.toFloat()) } // a simulated lean counts like a measured one
         speedView.setTextColor(if (kmh == null) Palette.DIM else Palette.TEXT) // dim 0 until GPS has a fix
         speedView.visibility = if (kmh == null && !landscape) View.GONE else View.VISIBLE
         railSpeed.text = kmh?.let { "$it km/h" } ?: ""
-        railSpeed.visibility = if (kmh == null) View.GONE else View.VISIBLE
+        // Maps shows its own speedometer and its turn banner sits where this badge is: hide it there
+        railSpeed.visibility = if (kmh == null || openPkg == PhoneListener.MAPS) View.GONE else View.VISIBLE
 
         // call banner over everything except the launcher
         val call = s.call

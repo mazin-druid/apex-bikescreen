@@ -46,8 +46,11 @@ class RideStats(
         if (d < 0) maxLeanLeft = max(maxLeanLeft, -d) else maxLeanRight = max(maxLeanRight, d)
     }
 
+    private var harshNow = false
+
     fun update(kmh: Int, tMs: Long): Event {
         var event = Event.NONE
+        harshNow = false
         if (lastKmh >= 0) {
             val dt = (tMs - lastT).coerceAtLeast(1)
             val fresh = dt <= 5_000 // a long gap (no data) says nothing about acceleration
@@ -61,14 +64,20 @@ class RideStats(
             val ref = history.lastOrNull { tMs - it.first >= WINDOW_MS } ?: history.first()
             val span = (tMs - ref.first).coerceAtLeast(1)
             val rate = (kmh - ref.second) * 1000.0 / span
-            event = when {
+            val harsh = when {
                 fresh && rate > harshAccel -> Event.HARSH_ACCEL
                 fresh && rate < -harshBrake -> Event.HARSH_BRAKE
-                wasMoving && kmh < MOVING_KMH -> Event.STOPPED
-                !wasMoving && kmh >= MOVING_KMH -> Event.MOVING
                 else -> Event.NONE
             }
-            if (event == Event.HARSH_ACCEL || event == Event.HARSH_BRAKE) {
+            // a stop (or start) is reported even when it was harsh: braking hard into a stop used to
+            // swallow the STOPPED event, so the ride was never shown or saved. The harshness still counts.
+            event = when {
+                wasMoving && kmh < MOVING_KMH -> Event.STOPPED
+                !wasMoving && kmh >= MOVING_KMH -> Event.MOVING
+                else -> harsh
+            }
+            harshNow = harsh != Event.NONE
+            if (harshNow) {
                 harshEvents++
                 smooth = (smooth - HARSH_COST).coerceAtLeast(0)
                 streakMs = 0; recoverMs = 0
@@ -82,7 +91,7 @@ class RideStats(
         topKmh = max(topKmh, kmh)
         lastKmh = kmh
         lastT = tMs
-        if (event == Event.HARSH_ACCEL || event == Event.HARSH_BRAKE) history.clear() // don't count one moment twice
+        if (harshNow) history.clear() // don't count one moment twice
         history.addLast(tMs to kmh)
         while (history.size > 1 && tMs - history.first().first > 4_000) history.removeFirst()
         return event

@@ -68,6 +68,9 @@ internal fun Context.rounded(color: Int, radius: Int = 22, edge: Int = 0) = Grad
 /** Floating glass: translucent surface with the hairline edge (tab bar, ball, its menu). */
 internal fun Context.glass(radius: Int) = rounded(Palette.GLASS, radius, Palette.HAIRLINE)
 
+/** A floating card that holds reading (results, menus): near-solid, so nothing shows through the text. */
+internal fun Context.sheet(radius: Int) = rounded(Palette.CARD, radius, Palette.HAIRLINE)
+
 internal fun Context.pressable(color: Int, radius: Int = 22) =
     RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), rounded(color, radius), null)
 
@@ -428,7 +431,7 @@ class MainActivity : Activity() {
 
         var showAllSetup = false
         /** One line of the setup checklist: title, hint, and a "Fix" button while not done. */
-        class Step(title: String, hint: String, val done: () -> Boolean, val live: (() -> String)? = null, val show: () -> Boolean = { true }, fix: () -> Unit) {
+        class Step(val title: String, val hint: String, val done: () -> Boolean, val live: (() -> String)? = null, val show: () -> Boolean = { true }, val optional: Boolean = false, val fix: () -> Unit) {
             val mark = text(18f, bold = true)
             val hintView = text(13f, Palette.DIM, lines = 3).apply { text = hint }
             val button = pill("Fix", Palette.RAISED, 15f, action = fix)
@@ -520,15 +523,15 @@ class MainActivity : Activity() {
             // Mirror needs the panel on, so "dark" = backlight to minimum, which needs this permission.
             Step("Dark while riding", "Lets BikeScreen turn this phone's brightness right down while its apps are on the bike.", {
                 Dim.allowed(this)
-            }) {
+            }, optional = SelfAdb.isPaired(this)) {
                 if (ProjectionHost.running && !MirrorService.running) ProjectionHost.heal()
                 else startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
             },
             // One-time pairing with this phone's own Wireless debugging: then apps run on a hidden
             // display and this phone's screen can be truly off while riding. No Shizuku app.
-            Step("Phone screen off while riding", "Pair once with Wireless debugging. Then apps on the bike keep working with this phone's screen off.", {
+            Step("Screen fully off (advanced)", "Optional, saves the most battery: pair once with Wireless debugging (Developer options). Without it, BikeScreen dims this phone instead.", {
                 SelfAdb.isPaired(this)
-            }, live = {
+            }, optional = true, live = {
                 if (SelfAdb.isPaired(this)) "Paired"
                 else "Tap Fix, then Pair device with pairing code, and type the code into BikeScreen's notification."
             }) {
@@ -571,10 +574,17 @@ class MainActivity : Activity() {
         fun heading(s: String) = text(20f, bold = true).apply { text = s; setPadding(dp(6), dp(22), dp(6), dp(4)) }
 
         // ---- three screens behind a bottom bar: Home, Setup, Guide ----
+        val nextCount = text(13f, Palette.DIM)
+        val nextTitle = text(22f, bold = true, lines = 2)
+        val nextHint = text(14f, Palette.DIM, lines = 4)
+        var nextFix: (() -> Unit)? = null
         val homeSetupCard = card().apply {
             visibility = View.GONE
-            addView(text(17f, Palette.AMBER, bold = true).apply { id = View.generateViewId(); tag = "left" })
-            addView(text(14f, Palette.DIM, lines = 2).apply { text = "Finish them so apps and the screen-off work on the bike." })
+            addView(nextCount)
+            addView(nextTitle.apply { setPadding(0, dp(4), 0, dp(4)) })
+            addView(nextHint)
+            addView(pill("Set up", Palette.SIGN, 17f, Palette.INK) { nextFix?.invoke() },
+                LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(14) })
         }
 
         val home = page {
@@ -700,7 +710,6 @@ class MainActivity : Activity() {
                 .hideSoftInputFromWindow(search.windowToken, 0)
         }
         tabs.forEachIndexed { i, t -> t.onTap { select(i) } }
-        homeSetupCard.onTap { select(1) }
         val bar = LinearLayout(this).apply {
             background = glass(32)
             elevation = dp(12).toFloat()
@@ -722,11 +731,7 @@ class MainActivity : Activity() {
             }
         })
         select(mainTab)
-        setupBadge = { left ->
-            tabs[1].text = if (left > 0) "Setup  $left" else "Setup"
-            homeSetupCard.visibility = if (left > 0) View.VISIBLE else View.GONE
-            homeSetupCard.findViewWithTag<TextView>("left")?.text = "$left setup step${if (left > 1) "s" else ""} left  ›"
-        }
+        setupBadge = { left -> tabs[1].text = if (left > 0) "Setup  $left" else "Setup" }
 
         refreshUi = {
             val now = SystemClock.elapsedRealtime()
@@ -856,7 +861,17 @@ class MainActivity : Activity() {
             linkToggle.text = if (MainState.running) "Turn off link" else "Turn on link"
             nearbyHeader.visibility = if (nearbyBox.childCount == 0) View.GONE else View.VISIBLE
             steps.forEach { it.refresh() }
-            val left = steps.count { !it.done() }
+            val required = steps.filter { !it.optional }
+            val left = required.count { !it.done() }
+            // guided first run: Home shows the next required step, one at a time, with one button
+            val next = required.firstOrNull { !it.done() }
+            homeSetupCard.visibility = if (next != null) View.VISIBLE else View.GONE
+            if (next != null) {
+                nextCount.text = "Step ${required.indexOf(next) + 1} of ${required.size}"
+                nextTitle.text = next.title
+                nextHint.text = next.live?.invoke() ?: next.hint
+                nextFix = next.fix
+            }
             setupSummary.text = when {
                 left > 0 -> "$left step${if (left > 1) "s" else ""} left"
                 showAllSetup -> "✓ Setup complete · hide"

@@ -88,4 +88,13 @@ class RideStatsTest {
         assertEquals(33, s.topKmh)
         assertEquals(100, s.smooth) // going faster earns nothing
     }
+
+    /** Braking hard into a stop must still end the ride (it used to be swallowed as just "harsh"). */
+    @Test fun hardStopStillStops() {
+        val r = RideStats()
+        var t = 0L
+        repeat(70) { r.update(40, t); t += 1000 } // 40 → 0 in a second: clearly hard braking
+        assertEquals(RideStats.Event.STOPPED, r.update(0, t))
+        assertEquals(1, r.harshEvents)
+    }
 }
