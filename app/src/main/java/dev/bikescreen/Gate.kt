@@ -1,0 +1,94 @@
+package dev.bikescreen
+
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.os.Build
+
+/**
+ * Something Apex can't work without. [runtime]: Android permissions, asked with Android's own dialog;
+ * otherwise [open] takes the rider to the exact Settings page.
+ */
+data class Need(
+    val title: String,
+    val why: String,
+    val runtime: List<String> = emptyList(),
+    val optional: Boolean = false,
+    val done: () -> Boolean,
+    val open: () -> Unit = {},
+)
+
+/** Every time Apex comes to the front it asks for the first thing missing, once (Later never loops). */
+object Gate {
+    const val REQUEST = 7
+
+    fun next(needs: List<Need>): Need? = needs.firstOrNull { !it.optional && !it.done() }
+
+    /** True the first time after [reset]: one ask per return to the app. */
+    class Once {
+        private var asked = false
+        fun take(): Boolean = !asked.also { asked = true }
+        fun reset() { asked = false }
+    }
+}
+
+/** The Android permissions each role uses. */
+fun rolePermissions(role: String) = buildList {
+    when (role) {
+        "main" -> {
+            add(Manifest.permission.BLUETOOTH_CONNECT)
+            add(Manifest.permission.BLUETOOTH_SCAN)
+            add(Manifest.permission.READ_PHONE_STATE)
+            add(Manifest.permission.ANSWER_PHONE_CALLS)
+            add(Manifest.permission.ACCESS_FINE_LOCATION)   // riding speed from GPS
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+        "bike" -> {
+            add(Manifest.permission.BLUETOOTH_CONNECT)
+            add(Manifest.permission.BLUETOOTH_ADVERTISE)
+            // creating the private bike Wi-Fi
+            add(if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_FINE_LOCATION) // the ride's route, distance and climb
+            add(Manifest.permission.ACCESS_COARSE_LOCATION) // Android asks for both together
+        }
+        else -> { // "solo": this phone's own GPS
+            add(Manifest.permission.ACCESS_FINE_LOCATION)
+            add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
+    }
+    if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+}.distinct()
+
+fun Activity.missingPermissions(role: String) =
+    rolePermissions(role).filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+
+/** The runtime-permissions need for a role. */
+fun Activity.permissionsNeed(role: String, why: String) =
+    Need("Permissions", why, runtime = rolePermissions(role), done = { missingPermissions(role).isEmpty() })
+
+/** Battery unrestricted: without it the phone stops Apex in the background. */
+@android.annotation.SuppressLint("BatteryLife")
+fun Activity.batteryNeed() = Need(
+    "Battery unrestricted", "Without it this phone stops Apex in the middle of a ride.",
+    done = { getSystemService(android.os.PowerManager::class.java).isIgnoringBatteryOptimizations(packageName) },
+    open = {
+        startActivity(android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+            android.net.Uri.parse("package:$packageName")))
+    })
+
+/** Ask for the first missing need, at most once per return to the app. */
+fun Activity.askNeeds(once: Gate.Once, needs: List<Need>) {
+    if (isFinishing || !once.take()) return
+    val n = Gate.next(needs) ?: return
+    if (n.runtime.isNotEmpty()) {
+        val missing = n.runtime.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), Gate.REQUEST)
+        return
+    }
+    android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        .setTitle("Apex needs: ${n.title}")
+        .setMessage(n.why)
+        .setNegativeButton("Later", null)
+        .setPositiveButton("Turn on") { _, _ -> runCatching { n.open() } }
+        .show()
+}

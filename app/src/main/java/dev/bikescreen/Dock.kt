@@ -373,7 +373,18 @@ class BikeActivity : Activity() {
         render()
     }
 
+    private val gateOnce = Gate.Once()
+
+    override fun onResume() {
+        super.onResume()
+        // the bike screen can't host its Wi-Fi or reach the phone without these: ask straight away
+        askNeeds(gateOnce, listOf(
+            permissionsNeed("bike", "Bluetooth to reach your phone, Wi-Fi to host the bike network, location for the ride's route."),
+            batteryNeed()))
+    }
+
     override fun onStop() {
+        gateOnce.reset()
         ChargeHold.shutdown() // charging back to normal whenever the dashboard isn't running
         BikeState.listeners.remove(render)
         started = false

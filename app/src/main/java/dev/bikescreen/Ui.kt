@@ -317,26 +317,13 @@ class MainActivity : Activity() {
         if (onPicker) moveTaskToBack(true) else showPicker()
     }
 
-    private fun permissions(role: String) = buildList {
-        add(Manifest.permission.BLUETOOTH_CONNECT)
-        if (role == "main") {
-            add(Manifest.permission.BLUETOOTH_SCAN)
-            add(Manifest.permission.READ_PHONE_STATE)
-            add(Manifest.permission.ANSWER_PHONE_CALLS)
-            add(Manifest.permission.ACCESS_FINE_LOCATION)   // riding speed from GPS
-            add(Manifest.permission.ACCESS_COARSE_LOCATION)
-        } else {
-            add(Manifest.permission.BLUETOOTH_ADVERTISE)
-            // creating the private bike Wi-Fi
-            add(if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION)
-            add(Manifest.permission.ACCESS_FINE_LOCATION) // the ride's route, distance and climb
-            add(Manifest.permission.ACCESS_COARSE_LOCATION) // Android asks for both together
-        }
-        if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
-    }
+    private fun missing(role: String) = missingPermissions(role)
 
-    private fun missing(role: String) =
-        permissions(role).filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+    /** What the gate asks for on every open/resume (set once the main screen is built). */
+    private var gateNeeds: List<Need>? = null
+    private val gateOnce = Gate.Once()
+
+    private fun checkGate() { gateNeeds?.let { askNeeds(gateOnce, it) } }
 
     /** Bluetooth is the only must-have; the rest just switch features off. */
     private fun bluetoothReady(role: String) = missing(role).none { it.startsWith("android.permission.BLUETOOTH") }
@@ -375,6 +362,7 @@ class MainActivity : Activity() {
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, results: IntArray) {
+        if (requestCode == Gate.REQUEST) { refreshUi?.invoke(); return }
         afterPermissions(prefs.getString("role", null) ?: return)
     }
 
@@ -396,6 +384,7 @@ class MainActivity : Activity() {
             finish()
         } else {
             showMain()
+            checkGate() // straight on to anything else this phone still needs
         }
     }
 
@@ -449,7 +438,7 @@ class MainActivity : Activity() {
 
         var showAllSetup = false
         /** One line of the setup checklist: title, hint, and a "Fix" button while not done. */
-        class Step(val title: String, val hint: String, val done: () -> Boolean, val live: (() -> String)? = null, val show: () -> Boolean = { true }, val optional: Boolean = false, val fix: () -> Unit) {
+        class Step(val title: String, val hint: String, val done: () -> Boolean, val live: (() -> String)? = null, val show: () -> Boolean = { true }, val optional: Boolean = false, val perm: Boolean = false, val fix: () -> Unit) {
             val mark = text(18f, bold = true)
             val hintView = text(13f, Palette.DIM, lines = 3).apply { text = hint }
             val button = pill("Fix", Palette.RAISED, 15f, action = fix)
@@ -468,9 +457,10 @@ class MainActivity : Activity() {
             fun refresh() {
                 live?.let { hintView.text = it() }
                 val ok = done()
-                mark.text = if (ok) "✓" else "!"
+                mark.text = if (ok) "✓" else if (optional) "+" else "!"
                 view.visibility = if (ok && !showAllSetup) View.GONE else View.VISIBLE
-                mark.setTextColor(if (ok) Palette.GREEN else Palette.AMBER)
+                mark.setTextColor(if (ok) Palette.GREEN else if (optional) Palette.DIM else Palette.AMBER)
+                button.text = if (optional) "Set up" else "Fix"
                 button.visibility = if (ok) View.GONE else View.VISIBLE
             }
         }
@@ -503,31 +493,13 @@ class MainActivity : Activity() {
                 MainWifi.retry()
                 Toast.makeText(this, "Joining the bike Wi-Fi…", Toast.LENGTH_SHORT).show()
             },
-            Step("Permissions", "Bluetooth, phone calls, notifications", { missing("main").isEmpty() }) {
+            Step("Permissions", "Bluetooth, phone calls, notifications", { missing("main").isEmpty() }, perm = true) {
                 continueAs("main")
-            },
-            // One-time pairing with this phone's own Wireless debugging: Apex's helper then switches on
-            // everything below by itself, apps run on a hidden display, and the screen can be truly off.
-            Step("Set up everything (once)", "Pair Apex with this phone's own Wireless debugging (any Wi-Fi works, home or the bike's). Apex then turns on notification access, Touch control, battery and dark mode itself, and the screen can be fully off while riding.", {
-                SelfAdb.isPaired(this)
-            }, live = {
-                when {
-                    SelfAdb.isPaired(this) -> "Done"
-                    Settings.Global.getInt(contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 0 ->
-                        "First turn on Developer options: tap Fix, then tap Build number 7 times."
-                    MainState.connectedId != null -> "Tap Fix, then tap the words Wireless debugging → Pair device with QR code, and point this phone at the bike screen."
-                    else -> "Tap Fix. In Wireless debugging tap Pair device with pairing code: Apex then asks for the 6 digits it shows."
-                }
-            }) {
-                if (Settings.Global.getInt(contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 0) {
-                    Toast.makeText(this, "Tap Build number 7 times, then come back", Toast.LENGTH_LONG).show()
-                    startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))
-                } else if (!saveBikeWifi()) SelfAdb.startPairing(this)
             },
             Step(
                 "Notification access",
                 "Needed for music, Maps and caller names. Greyed out? App info → ⋮ → Allow restricted settings",
-                { nm.isNotificationListenerAccessGranted(listener) }
+                { nm.isNotificationListenerAccessGranted(listener) }, perm = true
             ) {
                 // straight to Apex's switch, not the list of every app
                 runCatching {
@@ -537,7 +509,7 @@ class MainActivity : Activity() {
             },
             Step("Battery unrestricted", "Stops the phone killing the link", {
                 pm.isIgnoringBatteryOptimizations(packageName)
-            }) {
+            }, perm = true) {
                 @SuppressLint("BatteryLife")
                 val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
                 startActivity(i)
@@ -547,7 +519,7 @@ class MainActivity : Activity() {
                 "Touch control",
                 "Lets the bike open Maps and apps and tap them (Mirror mode: Android won't let Apex open apps from the background without it), and the 3-second volume hold that wakes this phone. Greyed out? App info → ⋮ → Allow restricted settings",
                 { TouchService.instance != null },
-                show = { true }
+                perm = true
             ) {
                 if (ProjectionHost.running && !MirrorService.running) {
                     ProjectionHost.heal() // the helper switches it on for us
@@ -564,7 +536,7 @@ class MainActivity : Activity() {
             // Mirror needs the panel on, so "dark" = backlight to minimum, which needs this permission.
             Step("Dark while riding", "Lets Apex turn this phone's brightness right down while its apps are on the bike.", {
                 Dim.allowed(this)
-            }, optional = SelfAdb.isPaired(this)) {
+            }, optional = SelfAdb.isPaired(this), perm = true) {
                 if (ProjectionHost.running && !MirrorService.running) ProjectionHost.heal()
                 else startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
             },
@@ -582,7 +554,29 @@ class MainActivity : Activity() {
                     startActivity(Intent(this, MirrorActivity::class.java))
                 }
             },
+            // One-time pairing with this phone's own Wireless debugging: Apex's helper then switches on
+            // everything below by itself, apps run on a hidden display, and the screen can be truly off.
+            Step("Screen-off mode (optional)", "This phone's screen can be fully off while riding, and there's no \"Start recording?\" each ride. Needs Developer options, once. Without it everything still works: the screen just stays on, dimmed.", {
+                SelfAdb.isPaired(this)
+            }, optional = true, live = {
+                when {
+                    SelfAdb.isPaired(this) -> "On: the screen can be fully off while riding"
+                    Settings.Global.getInt(contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 0 ->
+                        "First turn on Developer options: tap Fix, then tap Build number 7 times."
+                    MainState.connectedId != null -> "Tap Fix, then tap the words Wireless debugging → Pair device with QR code, and point this phone at the bike screen."
+                    else -> "Tap Fix. In Wireless debugging tap Pair device with pairing code: Apex then asks for the 6 digits it shows."
+                }
+            }) {
+                if (Settings.Global.getInt(contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 0) {
+                    Toast.makeText(this, "Tap Build number 7 times, then come back", Toast.LENGTH_LONG).show()
+                    startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))
+                } else if (!saveBikeWifi()) SelfAdb.startPairing(this)
+            },
         ).filter { it.show() }
+        gateNeeds = steps.filter { it.perm }.map { st ->
+            if (st.title == "Permissions") permissionsNeed("main", "Bluetooth to reach the bike, phone for calls, location for speed, and notifications.")
+            else Need(st.title, st.hint, optional = st.optional, done = st.done, open = st.fix)
+        }
 
         val savedBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val nearbyBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -1056,6 +1050,12 @@ class MainActivity : Activity() {
         MainState.listeners.add(redraw)
         MainState.refreshScan?.invoke()
         handler.post(refresher)
+        checkGate()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        gateOnce.reset() // coming back from another app asks again
     }
 
     override fun onPause() {
