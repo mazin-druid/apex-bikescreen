@@ -351,6 +351,17 @@ class MainActivity : Activity() {
             null -> showPicker()
             else -> continueAs(role)
         }
+        debugPair(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        debugPair(intent)
+    }
+
+    /** Test builds: adb shell am start -n dev.bikescreen/.MainActivity --es pair "bikescreen:<id>:<key>" stands in for the camera. */
+    private fun debugPair(i: Intent) {
+        if (BuildConfig.DEBUG) i.getStringExtra("pair")?.let { onScanned(it) }
     }
 
     private fun choose(role: String) {
@@ -961,30 +972,31 @@ class MainActivity : Activity() {
             com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions.Builder()
                 .setBarcodeFormats(com.google.mlkit.vision.barcode.common.Barcode.FORMAT_QR_CODE).build())
             .startScan()
-            .addOnSuccessListener { code ->
-                // bikescreen:<screen id>:<link key>
-                val raw = code.rawValue.orEmpty()
-                val m = Regex("bikescreen:([0-9a-f]{${Protocol.ID_BYTES * 2}})(?::([0-9a-f]{32}))?").matchEntire(raw)
-                if (m == null) {
-                    Toast.makeText(this, "That isn't an Apex code. Scan the one on the bike phone.", Toast.LENGTH_LONG).show()
-                    return@addOnSuccessListener
-                }
-                if (m.groupValues[2].isEmpty()) {
-                    Toast.makeText(this, "The bike phone has an older Apex. Update it there, then scan again.", Toast.LENGTH_LONG).show()
-                    return@addOnSuccessListener
-                }
-                val id = m.groupValues[1]
-                MainState.pairId = id
-                MainState.pairKey = m.groupValues[2]
-                if (!MainState.running) { continueAs("main"); startLink() }
-                else if (MainState.nearby.containsKey(id)) MainState.connect?.invoke(id)
-                Toast.makeText(this, "Found your bike. Connecting…", Toast.LENGTH_LONG).show()
-                refreshUi?.invoke()
-            }
+            .addOnSuccessListener { code -> onScanned(code.rawValue.orEmpty()) }
             .addOnFailureListener {
                 // no Google Play services (e.g. Huawei): Nearby still works
                 Toast.makeText(this, "Can't open the scanner on this phone. Pick your bike under Nearby.", Toast.LENGTH_LONG).show()
             }
+    }
+
+    /** A scanned bike code: bikescreen:<screen id>:<link key>. */
+    private fun onScanned(raw: String) {
+        val m = Regex("bikescreen:([0-9a-f]{${Protocol.ID_BYTES * 2}})(?::([0-9a-f]{32}))?").matchEntire(raw)
+        if (m == null) {
+            Toast.makeText(this, "That isn't an Apex code. Scan the one on the bike phone.", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (m.groupValues[2].isEmpty()) {
+            Toast.makeText(this, "The bike phone has an older Apex. Update it there, then scan again.", Toast.LENGTH_LONG).show()
+            return
+        }
+        val id = m.groupValues[1]
+        MainState.pairId = id
+        MainState.pairKey = m.groupValues[2]
+        if (!MainState.running) { continueAs("main"); startLink() }
+        else if (MainState.nearby.containsKey(id)) MainState.connect?.invoke(id)
+        Toast.makeText(this, "Found your bike. Connecting…", Toast.LENGTH_LONG).show()
+        refreshUi?.invoke()
     }
 
     /**
