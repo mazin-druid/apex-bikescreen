@@ -349,6 +349,7 @@ class MainActivity : Activity() {
     /** Test builds: adb shell am start -n dev.bikescreen/.MainActivity --es pair "bikescreen:<id>:<key>" stands in for the camera. */
     private fun debugPair(i: Intent) {
         if (BuildConfig.DEBUG) i.getStringExtra("pair")?.let { onScanned(it) }
+        if (BuildConfig.DEBUG && i.getBooleanExtra("savewifi", false)) saveBikeWifi() // --ez savewifi true
     }
 
     private fun choose(role: String) {
@@ -576,6 +577,8 @@ class MainActivity : Activity() {
         gateNeeds = steps.filter { it.perm }.map { st ->
             if (st.title == "Permissions") permissionsNeed("main", "Bluetooth to reach the bike, phone for calls, location for speed, and notifications.")
             else Need(st.title, st.hint, optional = st.optional, done = st.done, open = st.fix)
+        }.toMutableList().apply {
+            add(1, locationNeed("Your riding speed comes from this phone's GPS, and this phone finds the bike and its Wi-Fi with Location on."))
         }
 
         val savedBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -1017,11 +1020,21 @@ class MainActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode != SAVE_WIFI) return super.onActivityResult(requestCode, resultCode, data)
         val results = data?.getIntegerArrayListExtra(Settings.EXTRA_WIFI_NETWORK_RESULT_LIST)
-        if (resultCode == RESULT_OK && !results.isNullOrEmpty() && results.all {
-                it == Settings.ADD_WIFI_RESULT_SUCCESS || it == Settings.ADD_WIFI_RESULT_ALREADY_EXISTS }) {
-            MainWifi.credentials?.let { getSharedPreferences("bikescreen", MODE_PRIVATE).edit().putString("wifiSaved", it.first).apply() }
+        android.util.Log.i("BikeScreen", "save bike Wi-Fi: result $resultCode $results")
+        val (name, pass) = MainWifi.credentials ?: return SelfAdb.startPairing(this)
+        if (WifiSave.saved(resultCode, results)) {
+            getSharedPreferences("bikescreen", MODE_PRIVATE).edit().putString("wifiSaved", name).apply()
+            return SelfAdb.startPairing(this)
         }
-        SelfAdb.startPairing(this) // on to the pairing QR either way (home Wi-Fi works too)
+        // Not saved for sure (One UI skips the dialog, or says "already saved"): the bike shows a standard
+        // Wi-Fi code; the camera saves it as a normal network, and pairing carries on once the phone joins
+        // (Apex stays off its own bike Wi-Fi join meanwhile, so the phone's own join is what's seen)
+        MainState.publish(Protocol.encode("J", name, pass))
+        MainWifi.afterSave = { SelfAdb.startPairing(applicationContext) }
+        handler.postDelayed({ // skipped: back on Apex's own join, code off the bike
+            if (MainWifi.afterSave != null) { MainWifi.afterSave = null; MainState.publish("j"); MainWifi.hold(false) }
+        }, 120_000)
+        Toast.makeText(this, "Scan the code on the bike screen with this phone's camera and tap Join.", Toast.LENGTH_LONG).show()
     }
 
     private fun startLink() {

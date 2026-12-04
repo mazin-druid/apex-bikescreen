@@ -76,6 +76,12 @@ fun Activity.batteryNeed() = Need(
             android.net.Uri.parse("package:$packageName")))
     })
 
+/** Location switched on: GPS speed, finding the bike over Bluetooth, and Android only names Wi-Fi networks with it on. */
+fun Activity.locationNeed(why: String) = Need(
+    "Location on", why,
+    done = { getSystemService(android.location.LocationManager::class.java).isLocationEnabled },
+    open = { startActivity(android.content.Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)) })
+
 /** Ask for the first missing need, at most once per return to the app. */
 fun Activity.askNeeds(once: Gate.Once, needs: List<Need>) {
     if (isFinishing || !once.take()) return

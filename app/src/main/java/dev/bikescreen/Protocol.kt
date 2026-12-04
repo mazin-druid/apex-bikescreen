@@ -139,6 +139,8 @@ object BikeState {
     var phoneDark = false // the main phone's own screen is blacked out for riding
     /** A Wireless-debugging pairing QR for the main phone to scan (Setup on the main phone), or null. */
     var adbQr: String? = null
+    /** The bike Wi-Fi as a standard Wi-Fi QR, for a phone that couldn't save it from Apex (One UI). */
+    var wifiQr: String? = null
     /** The bike's private Wi-Fi: null = not started, "" = up, otherwise what's wrong (shown on the bike). */
     var wifiProblem: String? = null
     var restartWifi: (() -> Unit)? = null
@@ -168,12 +170,17 @@ object BikeState {
             "w" -> projection = null
             "Q" -> adbQr = p.takeIf { it.size >= 3 }?.let { "WIFI:T:ADB;S:${it[1]};P:${it[2]};;" }
             "q" -> adbQr = null
+            "J" -> wifiQr = p.takeIf { it.size >= 3 }?.let { "WIFI:S:${wifiEscape(it[1])};T:WPA;P:${wifiEscape(it[2])};;" }
+            "j" -> wifiQr = null
         }
         changed()
     }
 
     fun changed() = listeners.toList().forEach { it() }
 }
+
+/** Characters a Wi-Fi QR field must escape. */
+fun wifiEscape(s: String) = s.replace(Regex("""([\\;,:"])"""), """\\$1""")
 
 const val STOP_ACTION = "dev.bikescreen.STOP"
 

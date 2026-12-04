@@ -56,6 +56,7 @@ object BikeWifi {
         val config = WifiP2pConfig.Builder()
             .setNetworkName(name)
             .setPassphrase(pass)
+            .enablePersistentMode(true) // same group (and address) each time: Wireless debugging trusts it by address
             .build()
         val create = {
             manager.createGroup(ch, config, object : WifiP2pManager.ActionListener {
@@ -85,6 +86,17 @@ object BikeWifi {
     }
 }
 
+/** What Android's "Save network?" answered. */
+object WifiSave {
+    /**
+     * Saved for sure only on a clean SUCCESS. "Already saved" (One UI, or Apex's own connection still
+     * up) and no answer at all fall back to the camera QR, which saves it as a normal network anywhere.
+     */
+    fun saved(resultCode: Int, results: List<Int>?): Boolean =
+        resultCode == android.app.Activity.RESULT_OK && results?.size == 1 &&
+            results[0] == android.provider.Settings.ADD_WIFI_RESULT_SUCCESS
+}
+
 /**
  * MAIN phone: joins the bike's private network without touching your internet.
  * Two ways in: the phone's own connection to it (it's saved as a normal network by Setup's helper,
@@ -96,6 +108,8 @@ object MainWifi {
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var watch: ConnectivityManager.NetworkCallback? = null
     private var system: Network? = null // the bike Wi-Fi as the phone joined it itself
+    /** Runs once when the phone is seen joining the bike Wi-Fi by itself (it's saved): Setup's next step. */
+    var afterSave: (() -> Unit)? = null
     private var joined: String? = null
     var network: Network? = null
         private set
@@ -129,6 +143,9 @@ object MainWifi {
                 main.post {
                     if (ssid == null || ssid != creds?.first || system == n) return@post
                     system = n
+                    // up while Apex isn't asking for it: the phone joined by itself, so it's saved (camera QR
+                    // or "Save network?"). (Once Apex asks, Android hands it the same connection: no telling.)
+                    if (callback == null) saved(ssid)
                     if (want && network == null) { unregister(); network = n; onChanged?.invoke() }
                 }
             }
@@ -144,6 +161,14 @@ object MainWifi {
         ctx.getSystemService(ConnectivityManager::class.java).registerNetworkCallback(
             NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
                 .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), cb)
+    }
+
+    private fun saved(ssid: String) {
+        val ctx = appCtx ?: return
+        val prefs = ctx.getSharedPreferences("bikescreen", Context.MODE_PRIVATE)
+        if (prefs.getString("wifiSaved", null) != ssid) prefs.edit().putString("wifiSaved", ssid).apply()
+        MainState.publish("j") // the bike can drop its Wi-Fi code
+        afterSave?.invoke(); afterSave = null
     }
 
     /** Try joining the bike Wi-Fi again now (Setup's Fix button). */

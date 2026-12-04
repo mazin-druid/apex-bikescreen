@@ -119,6 +119,8 @@ class BikeActivity : Activity() {
     private lateinit var setupQr: LinearLayout
     private lateinit var setupQrImage: ImageView
     private var setupQrText: String? = null
+    private lateinit var setupQrTitle: TextView
+    private lateinit var setupQrHint: TextView
     private lateinit var viewToggle: TextView
     private lateinit var chipArrow: Icon
     private lateinit var chipText: TextView
@@ -380,6 +382,7 @@ class BikeActivity : Activity() {
         // the bike screen can't host its Wi-Fi or reach the phone without these: ask straight away
         askNeeds(gateOnce, listOf(
             permissionsNeed("bike", "Bluetooth to reach your phone, Wi-Fi to host the bike network, location for the ride's route."),
+            locationNeed("The bike Wi-Fi only starts with Location on, and your ride's route needs it."),
             batteryNeed()))
     }
 
@@ -514,21 +517,21 @@ class BikeActivity : Activity() {
                 isClickable = true // nothing underneath reacts while it's up
                 setupQrImage = ImageView(context)
                 addView(setupQrImage, LinearLayout.LayoutParams(dp(260), dp(260)))
-                addView(TextView(context).apply {
-                    text = "Set up your phone"
+                setupQrTitle = TextView(context).apply {
                     textSize = 26f; setTextColor(Palette.TEXT); gravity = Gravity.CENTER
                     setPadding(0, dp(20), 0, dp(8))
-                })
-                addView(TextView(context).apply {
-                    text = "On your phone: Wireless debugging → Pair device with QR code, then point it here."
-                    textSize = 17f; setTextColor(Palette.DIM); gravity = Gravity.CENTER
+                }
+                addView(setupQrTitle)
+                setupQrHint = TextView(context).apply {
+                    textSize = 17f; setTextColor(Palette.TEXT); gravity = Gravity.CENTER
                     setPadding(dp(24), 0, dp(24), dp(20))
-                })
+                }
+                addView(setupQrHint)
                 addView(TextView(context).apply {
                     text = "Not now"
                     textSize = 17f; setTextColor(Palette.DIM); gravity = Gravity.CENTER
                     setPadding(dp(24), dp(12), dp(24), dp(12))
-                    setOnClickListener { BikeState.adbQr = null; BikeState.changed() }
+                    setOnClickListener { BikeState.adbQr = null; BikeState.wifiQr = null; BikeState.changed() }
                 })
                 visibility = View.GONE
             }
@@ -1840,10 +1843,15 @@ class BikeActivity : Activity() {
 
     private fun render() {
         val s = BikeState
-        val adbQr = s.adbQr.takeIf { s.connected }
+        // a setup code for the phone to scan: Wireless debugging pairing, or the bike Wi-Fi for its camera
+        val adbQr = (s.adbQr ?: s.wifiQr).takeIf { s.connected }
         if (adbQr != setupQrText) {
             setupQrText = adbQr
             setupQrImage.setImageBitmap(adbQr?.let { qrBitmap(it) })
+            val wifi = s.adbQr == null
+            setupQrTitle.text = if (wifi) "Save the bike Wi-Fi" else "Set up your phone"
+            setupQrHint.text = if (wifi) "Scan this with your phone's camera and tap Join. Your phone then joins the bike by itself on every ride."
+                else "On your phone: Wireless debugging → Pair device with QR code, then point it here."
         }
         setupQr.visibility = if (adbQr != null) View.VISIBLE else View.GONE
         val projecting = openPkg != null && s.projection != null
