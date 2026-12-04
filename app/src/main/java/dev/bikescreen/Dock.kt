@@ -35,6 +35,10 @@ import android.widget.Toast
  */
 /** Level lean hides above this: real riding, not GPS drift while parked indoors. */
 private const val LEVEL_MAX_KMH = 15
+/** The split bar's touch strip, the portrait app dock, and the height where the music card gets its big cover. */
+private const val SPLIT_BAR_DP = 22
+private const val DOCK_DP = 112
+private const val MUSIC_TALL_DP = 240
 
 class BikeActivity : Activity() {
     private lateinit var root: FrameLayout
@@ -93,7 +97,7 @@ class BikeActivity : Activity() {
 
     /** Pairing QR ("bikescreen:<screen id>"), black on white so any camera reads it in sunlight. */
     private val pairQr: android.graphics.Bitmap? by lazy {
-        val id = getSharedPreferences("bikescreen", MODE_PRIVATE).getString("screenId", null) ?: return@lazy null
+        val id = screenIdHex(this)
         runCatching {
             val m = com.google.zxing.qrcode.QRCodeWriter()
                 .encode("bikescreen:$id", com.google.zxing.BarcodeFormat.QR_CODE, 0, 0)
@@ -109,7 +113,16 @@ class BikeActivity : Activity() {
     private lateinit var viewToggle: TextView
     private lateinit var chipArrow: Icon
     private lateinit var chipText: TextView
-    private lateinit var mapToggle: TextView
+    /** Turns | Map switch on the main panel, and the button that opens the map full screen. */
+    private lateinit var modeSwitch: LinearLayout
+    private lateinit var turnsTab: TextView
+    private lateinit var mapTab: TextView
+    private lateinit var fullMap: TextView
+    private lateinit var mapNote: TextView
+    /** The music card's two arrangements: one row (short) or cover on top, keys below (tall). */
+    private lateinit var musicTitle: View
+    private lateinit var musicControls: View
+    private var musicTall: Boolean? = null
     private lateinit var song: TextView
     private lateinit var artist: TextView
     private lateinit var play: Icon
@@ -299,7 +312,8 @@ class BikeActivity : Activity() {
         window.navigationBarColor = Palette.BG
         AppStore.init(this)
         turnsMode = true // Vibe (animated road) removed: Turns is the clearer glance while riding
-        mapMode = false // Map now opens Google Maps full screen (see mapToggle); the old half-screen map is gone
+        // Turns | Map on the main panel, like a car unit: the live map sits beside music and apps
+        mapMode = getSharedPreferences("bikescreen", MODE_PRIVATE).getBoolean("mapMode", false)
         profile = RideProfile.of(getSharedPreferences("bikescreen", MODE_PRIVATE).getString("rideProfile", null))
         rideStats = RideStats(profile.harshAccel, profile.harshBrake)
         getSharedPreferences("bikescreen", MODE_PRIVATE).getString("leanUp", null)
@@ -308,6 +322,10 @@ class BikeActivity : Activity() {
         build()
         if (mapMode) showMapOnHome()
         startForegroundService(Intent(this, BikeLinkService::class.java))
+        // target 36 on Android 16+: Back reaches only this callback, never onBackPressed
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT) { handleBack() }
+        }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -354,16 +372,37 @@ class BikeActivity : Activity() {
         super.onStop()
     }
 
-    /** Back always lands on the dashboard (your home screen); in-app back is the rail's Back button. */
+    /** Android 12–15 call this; 16+ use the callback registered in onCreate. */
     @Deprecated("Still called for apps without predictive back")
-    override fun onBackPressed() {
+    override fun onBackPressed() = handleBack()
+
+    /** Back lands on the dashboard; on the dashboard it asks before this phone stops being the bike screen. */
+    private fun handleBack() {
         runCatching {
             when {
                 ::launcher.isInitialized && launcher.visibility == View.VISIBLE -> closeLauncher()
+                controls != null -> hideControls()
                 openPkg != null -> goHome()
-                else -> Unit // already home: a riding screen never closes itself (leave via Apps → hold Exit)
+                else -> confirmChangeRole() // a bump can't do it: it needs a second, deliberate tap
             }
         }
+    }
+
+    private fun confirmChangeRole() {
+        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle("Leave bike screen?")
+            .setMessage("Apex stops here and asks which phone this is, so you can use it as your main phone instead.")
+            .setNegativeButton("Stay", null)
+            .setPositiveButton("Leave") { _, _ -> changeRole() }
+            .show()
+    }
+
+    /** Like Exit, but forgets the bike role: Apex opens on "Which phone is this?". */
+    private fun changeRole() {
+        stopBike()
+        getSharedPreferences("bikescreen", MODE_PRIVATE).edit().remove("role").apply()
+        startActivity(Intent(this, MainActivity::class.java))
+        finish() // not finishAndRemoveTask: the picker opens in this same task
     }
 
     // ---------- premium surfaces ----------
@@ -523,7 +562,7 @@ class BikeActivity : Activity() {
         navDist = text(if (landscape) 60f else 70f, Palette.INK, bold = true, lines = 1).apply {
             letterSpacing = -0.03f; includeFontPadding = false
         }
-        navInstruction = text(22f, 0xDD0C0E11.toInt(), lines = 2)
+        navInstruction = text(22f, 0xDD0C0E11.toInt(), lines = 3)
         navImage = android.widget.ImageView(this).apply {
             scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
             visibility = View.GONE
@@ -557,7 +596,7 @@ class BikeActivity : Activity() {
         }
 
         // Proper media control: title + artist on the left, real prev / play-pause / next on the right.
-        song = text(19f, Palette.TEXT, bold = true, lines = if (landscape) 2 else 1) // beside the big cover: room for two lines
+        song = text(19f, Palette.TEXT, bold = true, lines = 1) // two lines beside the big cover (arrangeMusic)
         artist = text(14f, Palette.DIM, lines = 1)
         play = Icon(this, "play")
         // one accent only: yellow belongs to the turn sign, so the play key stays neutral
@@ -573,7 +612,7 @@ class BikeActivity : Activity() {
         val titleBlock = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             // album cover beside the song, like every music player
-            addView(cover, LinearLayout.LayoutParams(dp(if (landscape) 128 else 64), dp(if (landscape) 128 else 64)).apply { marginEnd = dp(if (landscape) 18 else 12) })
+            addView(cover, LinearLayout.LayoutParams(dp(64), dp(64))) // sized by arrangeMusic
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(song); addView(artist)
@@ -588,25 +627,17 @@ class BikeActivity : Activity() {
             addView(roundButton("next", 44, Palette.RAISED) { send("NEXT") }, LinearLayout.LayoutParams(dp(44), dp(44)))
         }
         // (no volume rocker here: the bike phone's own volume buttons change the main phone's volume)
-        // Landscape's narrow right column: song on top, buttons underneath. Portrait: one row.
+        musicTitle = titleBlock; musicControls = controls; musicTall = null
         val nowPlaying = LinearLayout(this).apply {
             musicCard = this
-            orientation = if (landscape) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = keyBg(Palette.CARD, 22)
-            if (landscape) {
-                setPadding(dp(16), dp(12), dp(16), dp(12))
-                setPadding(dp(20), dp(18), dp(20), dp(18))
-                addView(titleBlock, LinearLayout.LayoutParams(-1, -2))
-                addView(View(context), LinearLayout.LayoutParams(-1, 0, 1f)) // song on top, buttons at the bottom
-                addView(controls, LinearLayout.LayoutParams(-1, -2))
-            } else {
-                setPadding(dp(16), dp(6), dp(8), dp(6))
-                addView(titleBlock, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
-                addView(controls, LinearLayout.LayoutParams(-2, -2))
+            // dragged taller in portrait: the big-cover arrangement; landscape's column always has it
+            addOnLayoutChangeListener { v, _, t, _, b, _, ot, _, ob ->
+                if (!landscape && b - t != ob - ot) v.post { arrangeMusic(b - t >= dp(MUSIC_TALL_DP)) }
             }
         }
-        val mediaHeight = if (landscape) -2 else dp(84)
+        arrangeMusic(landscape)
 
         // Pinned apps + All apps + Phone screen, laid out in rows by fillPinned().
         pinnedStrip = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -661,28 +692,42 @@ class BikeActivity : Activity() {
         })
         roadScene.floor = dp(gaugeSize + 14).toFloat()
 
+        // the split the rider dragged to last time in this orientation (dp of the music side; <0 = default)
+        val saved = getSharedPreferences("bikescreen", MODE_PRIVATE).getFloat(if (landscape) "splitLand" else "splitPort", -1f)
         val body = if (landscape) {
             // Two columns: the hero gets full height on the left; music and apps on the right.
             LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(dp(12), dp(2), dp(12), dp(12))
-                addView(hero, LinearLayout.LayoutParams(0, -1, 1.7f).apply { rightMargin = dp(12) })
-                addView(LinearLayout(context).apply {
+                val column = LinearLayout(context).apply {
                     orientation = LinearLayout.VERTICAL
                     // top-aligned with the hero: music fills the column, apps underneath
                     addView(nowPlaying, LinearLayout.LayoutParams(-1, 0, 1f).apply { bottomMargin = dp(10) })
                     addView(dockWithGrabber(), LinearLayout.LayoutParams(-1, -2))
-                }, LinearLayout.LayoutParams(0, -1, 1f))
+                }
+                addView(hero, LinearLayout.LayoutParams(0, -1, 1.7f))
+                addView(splitBar(column), LinearLayout.LayoutParams(dp(SPLIT_BAR_DP), -1))
+                addView(column, if (saved > 0) LinearLayout.LayoutParams(dp(saved.toInt()), -1) else LinearLayout.LayoutParams(0, -1, 1f))
             }
         } else {
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(12), dp(2), dp(12), dp(12))
-                addView(hero, LinearLayout.LayoutParams(-1, 0, 1f).apply { bottomMargin = dp(10) })
-                addView(nowPlaying, LinearLayout.LayoutParams(-1, mediaHeight).apply { bottomMargin = dp(10) })
-                addView(dockWithGrabber(), LinearLayout.LayoutParams(-1, dp(112)))
+                addView(hero, LinearLayout.LayoutParams(-1, 0, 1f))
+                addView(splitBar(nowPlaying), LinearLayout.LayoutParams(-1, dp(SPLIT_BAR_DP)))
+                addView(nowPlaying, LinearLayout.LayoutParams(-1, dp(if (saved > 0) saved.toInt() else 84)).apply { bottomMargin = dp(10) })
+                addView(dockWithGrabber(), LinearLayout.LayoutParams(-1, dp(DOCK_DP)))
             }
         }
+        // a split saved on a taller screen (or before rotation changed the room) is re-clamped once laid out
+        if (saved > 0) body.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(v: View, l: Int, t: Int, r: Int, b: Int, ol: Int, ot: Int, or: Int, ob: Int) {
+                v.removeOnLayoutChangeListener(this)
+                v.post { setPaneSize(if (landscape) nowPlaying.parent as View else nowPlaying, dp(saved.toInt())) }
+            }
+        })
+        // a shorter panel needs a smaller turn arrow, or the street name runs off the bottom
+        hero.addOnLayoutChangeListener { v, _, t, _, b, _, ot, _, ob -> if (b - t != ob - ot) v.post { applyNavLayout() } }
 
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -690,6 +735,80 @@ class BikeActivity : Activity() {
             addView(status, LinearLayout.LayoutParams(-1, -2))
             addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
         }
+    }
+
+    /** Short card: one row (cover, song, keys). Tall card: big cover and song on top, keys along the bottom. */
+    private fun arrangeMusic(tall: Boolean) {
+        if (musicTall == tall) return
+        musicTall = tall
+        val card = musicCard
+        card.removeAllViews()
+        val s = dp(if (tall) 128 else 64)
+        cover.layoutParams = (cover.layoutParams as LinearLayout.LayoutParams).apply {
+            width = s; height = s; marginEnd = dp(if (tall) 18 else 12)
+        }
+        song.maxLines = if (tall) 2 else 1
+        if (tall) {
+            card.orientation = LinearLayout.VERTICAL
+            card.setPadding(dp(20), dp(18), dp(20), dp(18))
+            card.addView(musicTitle, LinearLayout.LayoutParams(-1, -2))
+            card.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1f)) // song on top, keys at the bottom
+            card.addView(musicControls, LinearLayout.LayoutParams(-1, -2))
+        } else {
+            card.orientation = LinearLayout.HORIZONTAL
+            card.setPadding(dp(16), dp(6), dp(8), dp(6))
+            card.addView(musicTitle, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(6) })
+            card.addView(musicControls, LinearLayout.LayoutParams(-2, -2))
+        }
+    }
+
+    /**
+     * The bar between the main panel and the music: drag it to give either side more room, like a
+     * car unit's split screen. Free size, clamped so both sides stay usable; remembered per orientation.
+     * [pane] is the music side (the card in portrait, the music + apps column in landscape).
+     */
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private fun splitBar(pane: View): View {
+        val grip = View(this).apply { background = rounded(0x66FFFFFF, 3) }
+        return FrameLayout(this).apply {
+            contentDescription = "Drag to resize"
+            addView(grip, if (landscape) FrameLayout.LayoutParams(dp(5), dp(44), Gravity.CENTER)
+                else FrameLayout.LayoutParams(dp(44), dp(5), Gravity.CENTER))
+            var from = 0f; var fromSize = 0
+            setOnTouchListener { v, e ->
+                val at = if (landscape) e.rawX else e.rawY
+                when (e.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        from = at; fromSize = if (landscape) pane.width else pane.height
+                        v.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        grip.background = rounded(Palette.SIGN, 3) // lit while you hold it
+                    }
+                    // the bar sits before the music side: moving toward the panel grows the music
+                    android.view.MotionEvent.ACTION_MOVE -> setPaneSize(pane, fromSize + (from - at).toInt())
+                    android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
+                        grip.background = rounded(0x66FFFFFF, 3)
+                        val px = if (landscape) pane.width else pane.height
+                        getSharedPreferences("bikescreen", MODE_PRIVATE).edit()
+                            .putFloat(if (landscape) "splitLand" else "splitPort", px / resources.displayMetrics.density).apply()
+                    }
+                }
+                true
+            }
+        }
+    }
+
+    /** Size the music side, keeping room for both: music never below its one-row size, the panel never too small to read. */
+    private fun setPaneSize(pane: View, px: Int) {
+        val body = pane.parent as? View ?: return
+        val lp = pane.layoutParams as LinearLayout.LayoutParams
+        val room = if (landscape) body.width - body.paddingLeft - body.paddingRight - dp(SPLIT_BAR_DP)
+            else body.height - body.paddingTop - body.paddingBottom - dp(SPLIT_BAR_DP) - dp(10) - dp(DOCK_DP)
+        if (room <= 0) return // not laid out yet
+        val min = dp(if (landscape) 220 else 84)
+        val max = (room - dp(if (landscape) 420 else 360)).coerceAtLeast(min)
+        val size = px.coerceIn(min, max)
+        if (landscape) { lp.width = size; lp.weight = 0f } else lp.height = size
+        pane.layoutParams = lp
     }
 
     // plain status-bar text, no chips: the number carries the meaning
@@ -1179,10 +1298,30 @@ class BikeActivity : Activity() {
             addView(chipArrow, LinearLayout.LayoutParams(dp(30), dp(30)))
             addView(chipText, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
         }
-        mapToggle = pill("Map", Palette.GLASS, 14f, Palette.SIGN) { openApp(PhoneListener.MAPS) }.apply {
+        // Turns | Map: the next turn big, or the live Google Maps right here beside music and apps
+        fun tab(label: String, map: Boolean) = text(14f, Palette.TEXT, bold = true).apply {
+            text = label
+            gravity = Gravity.CENTER
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            onTap { if (mapMode != map) setMapMode(map) }
+        }
+        turnsTab = tab("Turns", false)
+        mapTab = tab("Map", true)
+        modeSwitch = LinearLayout(this).apply {
+            background = glass(20)
+            elevation = dp(4).toFloat()
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            addView(turnsTab); addView(mapTab)
+        }
+        fullMap = pill("Full screen", Palette.GLASS, 14f, Palette.TEXT) { openApp(PhoneListener.MAPS) }.apply {
             setPadding(dp(16), dp(8), dp(16), dp(8))
             elevation = dp(4).toFloat()
         }
+        mapNote = text(16f, Palette.DIM, lines = 4).apply {
+            gravity = Gravity.CENTER
+            setPadding(dp(28), dp(56), dp(28), dp(20)) // below the switch
+        }
+        mapHolder.addView(mapNote, FrameLayout.LayoutParams(-1, -1))
         // switch between the animated road (Vibe) and a calm turn-by-turn view (Turns)
         viewToggle = pill("Start ride", Palette.GLASS, 14f, Palette.TEXT) { if (recording) endRide() else startRide(byNav = false) }.apply {
             setPadding(dp(16), dp(8), dp(16), dp(8))
@@ -1193,13 +1332,17 @@ class BikeActivity : Activity() {
             addView(roadScene, FrameLayout.LayoutParams(-1, -1))
             addView(navCard, FrameLayout.LayoutParams(-1, -1))
             addView(mapHolder, FrameLayout.LayoutParams(-1, -1))
-            addView(turnChip, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+            // over the map the gauge is hidden, so the next turn rides in its corner
+            addView(turnChip, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
                 val m = dp(10); setMargins(m, m, m, m)
             })
-            addView(LinearLayout(context).apply {
-                addView(viewToggle, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
-                addView(mapToggle, LinearLayout.LayoutParams(-2, -2))
-            }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+            addView(modeSwitch, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+                val m = dp(10); setMargins(m, m, m, m)
+            })
+            addView(viewToggle, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+                val m = dp(10); setMargins(m, m, m, m)
+            })
+            addView(fullMap, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply {
                 val m = dp(10); setMargins(m, m, m, m)
             })
             // lean angle: park upright and still, tap Level (only while stopped)
@@ -1391,6 +1534,7 @@ class BikeActivity : Activity() {
         cell(tile(Icon(this, "turn_uturn").apply { tint = Palette.TEXT }, "Level lean", sub("Bike upright and still")) { levelLean() })
         cell(tile(Icon(this, "turn_arrive").apply { tint = Palette.TEXT }, "Check connection", sub("Test every link")) { hideControls(); showSelfCheck() })
         cell(tile(Icon(this, "back").apply { tint = Palette.RED }, "Exit Apex", sub("Stops the link and bike Wi-Fi")) { hideControls(); exit() })
+        cell(tile(Icon(this, "home").apply { tint = Palette.TEXT }, "Change role", sub("Use this as your main phone")) { hideControls(); confirmChangeRole() })
         val volume = LinearLayout(this).apply {
             background = rounded(Palette.RAISED, 22)
             gravity = Gravity.CENTER_VERTICAL
@@ -1502,9 +1646,12 @@ class BikeActivity : Activity() {
         } else if (centred) {
             navCard.orientation = LinearLayout.VERTICAL
             navCard.gravity = Gravity.CENTER_HORIZONTAL
-            navCard.setPadding(dp(20), dp(72), dp(20), dp(16)) // clear of the Vibe / Map pills
-            navArrow.layoutParams = LinearLayout.LayoutParams(dp(if (landscape) 150 else 190), dp(if (landscape) 150 else 190))
-            navImage.layoutParams = LinearLayout.LayoutParams(dp(if (landscape) 150 else 190), dp(if (landscape) 150 else 190))
+            navCard.setPadding(dp(20), dp(72), dp(20), dp(16)) // clear of the Turns | Map switch
+            // the arrow takes what the panel has left after the pills, the words and the gauge (split bar dragged up)
+            val panelH = (navCard.parent as? View)?.height ?: 0
+            val a = if (panelH <= 0) dp(190) else (panelH - dp(320)).coerceIn(dp(90), dp(190))
+            navArrow.layoutParams = LinearLayout.LayoutParams(a, a)
+            navImage.layoutParams = LinearLayout.LayoutParams(a, a)
             text.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) }
             text.gravity = Gravity.CENTER_HORIZONTAL
             navDist.gravity = Gravity.CENTER; navInstruction.gravity = Gravity.CENTER
@@ -1616,11 +1763,15 @@ class BikeActivity : Activity() {
     /** Leave for real: save a ride in progress, stop the link and bike Wi-Fi, back to Android's home screen.
      *  The role is kept, so opening Apex again goes straight to the dashboard. */
     private fun exit() {
+        stopBike()
+        startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        finishAndRemoveTask()
+    }
+
+    private fun stopBike() {
         if (recording) endRide()
         BikeState.exit = null
         stopService(Intent(this, BikeLinkService::class.java))
-        startActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        finishAndRemoveTask()
     }
 
     private fun render() {
@@ -1633,10 +1784,20 @@ class BikeActivity : Activity() {
         appArea.visibility = if (openPkg != null) View.VISIBLE else View.GONE
         // home screen can show the live map (Map / Turns toggle) instead of the road-sign card
         val mapOnHome = openPkg == null && mapMode && s.connected && s.projection != null
+        val mapPanel = openPkg == null && mapMode && s.connected // the Map side, live or explaining why not
         screen.view.visibility = if (projecting || mapOnHome) View.VISIBLE else View.GONE
-        mapHolder.visibility = if (mapOnHome) View.VISIBLE else View.GONE
-        navCard.visibility = if (mapOnHome) View.INVISIBLE else View.VISIBLE
-        mapToggle.visibility = if (s.connected && s.projection != null) View.VISIBLE else View.GONE
+        mapHolder.visibility = if (mapPanel) View.VISIBLE else View.GONE
+        navCard.visibility = if (mapPanel) View.INVISIBLE else View.VISIBLE
+        mapNote.visibility = if (mapPanel && !(mapOnHome && screen.streaming)) View.VISIBLE else View.GONE
+        mapNote.text = if (s.projection == null)
+            "The live map needs app sharing.\nOn your phone: Apex → Setup → Apps on the bike → Fix."
+        else screen.note
+        modeSwitch.visibility = if (s.connected) View.VISIBLE else View.GONE
+        for ((tab, on) in listOf(turnsTab to !mapMode, mapTab to mapMode)) {
+            tab.background = if (on) rounded(Palette.SIGN, 17) else null
+            tab.setTextColor(if (on) Palette.INK else Palette.DIM)
+        }
+        fullMap.visibility = if (mapOnHome) View.VISIBLE else View.GONE
         viewToggle.visibility = if (s.connected) View.VISIBLE else View.GONE
         viewToggle.text = if (recording) "●  End ride" else "Start ride"
         viewToggle.setTextColor(if (recording) Palette.RED else Palette.TEXT)
@@ -1646,10 +1807,9 @@ class BikeActivity : Activity() {
         if (!navNow && hadNav && rideByNav) endRide()
         hadNav = navNow
         gaugeOverlay?.visibility = if (mapMode || !s.connected) View.GONE else View.VISIBLE // no gauges before a phone connects
-        mapToggle.text = "Map"
         appStage.visibility = if (openPkg != null && !live) View.VISIBLE else View.GONE
         appStageNote.text = if (s.projection == null)
-            "Your phone isn't sharing its apps yet.\nOn the main phone, tap the Apex notification and choose Start."
+            "Your phone isn't sharing its apps yet.\nOn the main phone: Apex → Setup → Apps on the bike → Fix."
         else screen.note
 
         // status row
@@ -1685,7 +1845,7 @@ class BikeActivity : Activity() {
             navDist.text = "Pair with your phone"
             // this phone not ready (Wi-Fi/Location off, battery limited)? say so first: pairing would fail anyway
             val notReady = SelfCheck.setup(this).firstOrNull { !it.ok }
-            navInstruction.text = notReady?.let { "${it.detail}\nTap here to check everything." } ?: "Open Apex on your phone and scan this code."
+            navInstruction.text = notReady?.let { "${it.detail}\nTap here to check everything." } ?: "Open Apex on your phone and scan this code.\nWhen it asks to pair, pull down here and tap Pair."
             navCard.setOnClickListener(if (notReady != null) View.OnClickListener { showSelfCheck() } else null)
             navCard.isClickable = notReady != null
             pairQr?.let { navImage.setImageBitmap(it); navImage.visibility = View.VISIBLE }

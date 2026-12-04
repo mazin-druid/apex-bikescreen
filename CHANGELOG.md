@@ -3,6 +3,21 @@
 All notable changes to BikeScreen. Versions are the app's `versionName`;
 each debug APK is named `BikeScreen-v<version>-debug.apk`.
 
+## v0.51.0
+- **Change phone role on the bike.** Control Center has a Change role tile, and Back on the bike's
+  home screen asks "Leave bike screen?". Leave stops the link and opens "Which phone is this?".
+- **Turns | Map on the main panel.** Map shows the live Google Maps inside the panel, beside music
+  and apps, with a Full screen button. Without app sharing it says how to turn it on.
+- **Drag to resize.** A bar between the main panel and music: drag it anywhere. Remembered per
+  orientation. A tall music card switches to big cover with buttons along the bottom.
+- Fresh bike install now shows its pairing QR straight away (it used to wait for Bluetooth and an
+  app restart). The bike's checklist now says when Bluetooth is off.
+- Pairing hint on the bike: Android shows the bike's pairing prompt only as a notification behind
+  Apex, so the bike says to pull down and tap Pair.
+- Screen sharing asks for the entire screen on Android 14+ (no more "Share one app" default).
+- Notification access and Touch control Fix open Apex's own switch where the phone allows it.
+- Main phone's home card button says Fix, matching the hints.
+
 ## v0.49.0
 - **No Shizuku needed.** BikeScreen has its own adb: pair once with Wireless debugging (6-digit
   code typed into a notification), then it starts its projection helper by itself as the shell user.

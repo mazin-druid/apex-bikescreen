@@ -57,6 +57,8 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
         }
     }
 
+    private val settled = Runnable { connectIfReady() }
+
     init {
         surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
             override fun surfaceCreated(holder: SurfaceHolder) {
@@ -71,14 +73,16 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
                 stop()
             }
         })
-        // a new stage size (rotation) means a new picture size
+        // a new stage size (rotation, the split bar) means a new picture size; while the bar is being
+        // dragged the size changes every frame, so reconnect once it has settled
         view.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
             val size = (r - l) to (b - t)
             if (size.first > 0 && size.second > 0 && size != box) {
                 stop()
                 box = size
                 surfaceView.layoutParams = FrameLayout.LayoutParams(-1, -1, Gravity.CENTER)
-                connectIfReady()
+                view.removeCallbacks(settled)
+                view.postDelayed(settled, 350)
             }
         }
         surfaceView.setOnTouchListener { _, e -> touch(e); true }

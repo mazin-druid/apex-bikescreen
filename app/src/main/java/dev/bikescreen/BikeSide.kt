@@ -125,14 +125,7 @@ class BikeLinkService : Service() {
         (Settings.Global.getString(contentResolver, Settings.Global.DEVICE_NAME) ?: Build.MODEL).trim()
 
     /** A random id made once, so the main phone recognises this screen even when Bluetooth addresses rotate. */
-    private fun screenId(): ByteArray {
-        val prefs = getSharedPreferences("bikescreen", MODE_PRIVATE)
-        val hex = prefs.getString("screenId", null) ?: ByteArray(Protocol.ID_BYTES)
-            .also { SecureRandom().nextBytes(it) }
-            .joinToString("") { "%02x".format(it) }
-            .also { prefs.edit().putString("screenId", it).apply() }
-        return hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
-    }
+    private fun screenId(): ByteArray = screenIdHex(this).chunked(2).map { it.toInt(16).toByte() }.toByteArray()
 
     private fun openServer() {
         val s = bt.openGattServer(this, callback) ?: return status("Could not start Bluetooth")
@@ -343,4 +336,13 @@ class BikeLinkService : Service() {
             }
         }
     }
+}
+
+/** This bike screen's id, made once. Also in the pairing QR, so it exists even before Bluetooth is on. */
+fun screenIdHex(ctx: android.content.Context): String {
+    val prefs = ctx.getSharedPreferences("bikescreen", android.content.Context.MODE_PRIVATE)
+    return prefs.getString("screenId", null) ?: ByteArray(Protocol.ID_BYTES)
+        .also { SecureRandom().nextBytes(it) }
+        .joinToString("") { "%02x".format(it) }
+        .also { prefs.edit().putString("screenId", it).apply() }
 }

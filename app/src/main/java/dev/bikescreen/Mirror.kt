@@ -48,7 +48,11 @@ class MirrorActivity : Activity() {
         super.onCreate(savedInstanceState)
         val mpm = getSystemService(MediaProjectionManager::class.java)
         @Suppress("DEPRECATION")
-        startActivityForResult(mpm.createScreenCaptureIntent(), 1)
+        // Android 14+: whole screen only, so the prompt doesn't default to "Share one app"
+        startActivityForResult(
+            if (android.os.Build.VERSION.SDK_INT >= 34)
+                mpm.createScreenCaptureIntent(android.media.projection.MediaProjectionConfig.createConfigForDefaultDisplay())
+            else mpm.createScreenCaptureIntent(), 1)
     }
 
     @Deprecated("Activity result API needs AndroidX; this is the platform way")

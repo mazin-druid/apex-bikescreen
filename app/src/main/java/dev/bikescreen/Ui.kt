@@ -500,7 +500,13 @@ class MainActivity : Activity() {
                 "Notification access",
                 "Needed for music, Maps and caller names. Greyed out? App info → ⋮ → Allow restricted settings",
                 { nm.isNotificationListenerAccessGranted(listener) }
-            ) { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) },
+            ) {
+                // straight to Apex's switch, not the list of every app
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                        .putExtra(Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, android.content.ComponentName(this, PhoneListener::class.java).flattenToString()))
+                }.onFailure { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+            },
             Step("Battery unrestricted", "Stops the phone killing the link", {
                 pm.isIgnoringBatteryOptimizations(packageName)
             }) {
@@ -519,8 +525,12 @@ class MainActivity : Activity() {
                     ProjectionHost.heal() // the helper switches it on for us
                     Toast.makeText(this, "Turning Touch control on…", Toast.LENGTH_SHORT).show()
                 } else {
-                    Toast.makeText(this, "Open Installed apps → Apex touch control → On", Toast.LENGTH_LONG).show()
-                    startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                    Toast.makeText(this, "Turn Apex touch control on", Toast.LENGTH_LONG).show()
+                    // straight to Apex's own switch (Android 13+), not the whole Accessibility list
+                    runCatching {
+                        startActivity(Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
+                            .putExtra(Intent.EXTRA_COMPONENT_NAME, android.content.ComponentName(this, TouchService::class.java).flattenToString()))
+                    }.onFailure { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
                 }
             },
             // Mirror needs the panel on, so "dark" = backlight to minimum, which needs this permission.
@@ -587,7 +597,7 @@ class MainActivity : Activity() {
             addView(nextCount)
             addView(nextTitle.apply { setPadding(0, dp(4), 0, dp(4)) })
             addView(nextHint)
-            addView(pill("Set up", Palette.SIGN, 17f, Palette.INK) { nextFix?.invoke() },
+            addView(pill("Fix", Palette.SIGN, 17f, Palette.INK) { nextFix?.invoke() }, // the hints say "Tap Fix"
                 LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(14) })
         }
 
