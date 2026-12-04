@@ -39,6 +39,10 @@ private const val LEVEL_MAX_KMH = 15
 private const val SPLIT_BAR_DP = 22
 private const val DOCK_DP = 112
 private const val MUSIC_TALL_DP = 240
+/** Narrower than this, the tall music card stacks its cover over the song (the landscape column). */
+private const val MUSIC_NARROW_DP = 320
+/** Density of Google Maps in the Map panel compared with full screen (smaller = more map, smaller buttons). */
+private const val MAP_PANEL_SCALE = 0.62f
 
 class BikeActivity : Activity() {
     private lateinit var root: FrameLayout
@@ -128,6 +132,7 @@ class BikeActivity : Activity() {
     private lateinit var musicTitle: View
     private lateinit var musicControls: View
     private var musicTall: Boolean? = null
+    private var musicNarrow = false
     private lateinit var song: TextView
     private lateinit var artist: TextView
     private lateinit var play: Icon
@@ -664,8 +669,9 @@ class BikeActivity : Activity() {
             gravity = Gravity.CENTER_VERTICAL
             background = keyBg(Palette.CARD, 22)
             // dragged taller in portrait: the big-cover arrangement; landscape's column always has it
-            addOnLayoutChangeListener { v, _, t, _, b, _, ot, _, ob ->
-                if (!landscape && b - t != ob - ot) v.post { arrangeMusic(b - t >= dp(MUSIC_TALL_DP)) }
+            addOnLayoutChangeListener { v, l, t, r, b, ol, ot, or, ob ->
+                // responsive: tall gets the big cover, a narrow card stacks the cover over the song
+                if (b - t != ob - ot || r - l != or - ol) v.post { arrangeMusic(landscape || b - t >= dp(MUSIC_TALL_DP), r - l < dp(MUSIC_NARROW_DP)) }
             }
         }
         arrangeMusic(landscape)
@@ -769,15 +775,20 @@ class BikeActivity : Activity() {
     }
 
     /** Short card: one row (cover, song, keys). Tall card: big cover and song on top, keys along the bottom. */
-    private fun arrangeMusic(tall: Boolean) {
-        if (musicTall == tall) return
-        musicTall = tall
+    private fun arrangeMusic(tall: Boolean, narrow: Boolean = musicNarrow) {
+        if (musicTall == tall && musicNarrow == narrow) return
+        musicTall = tall; musicNarrow = narrow
         val card = musicCard
         card.removeAllViews()
-        val s = dp(if (tall) 128 else 64)
+        val stack = tall && narrow // a narrow column: cover on top, the song gets the full width under it
+        (musicTitle as LinearLayout).orientation = if (stack) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        (musicTitle as LinearLayout).gravity = if (stack) Gravity.START else Gravity.CENTER_VERTICAL
+        val s = dp(if (tall) (if (stack) 80 else 128) else 64)
         cover.layoutParams = (cover.layoutParams as LinearLayout.LayoutParams).apply {
-            width = s; height = s; marginEnd = dp(if (tall) 18 else 12)
+            width = s; height = s; marginEnd = if (stack) 0 else dp(if (tall) 18 else 12); bottomMargin = if (stack) dp(12) else 0
         }
+        (musicTitle as LinearLayout).getChildAt(1).layoutParams =
+            if (stack) LinearLayout.LayoutParams(-1, -2) else LinearLayout.LayoutParams(0, -2, 1f)
         song.maxLines = if (tall) 2 else 1
         if (tall) {
             card.orientation = LinearLayout.VERTICAL
@@ -1725,6 +1736,8 @@ class BikeActivity : Activity() {
     /** The live picture moves between the home-screen map and the full app stage. */
     private fun placeScreen(target: FrameLayout) {
         val v = screen.view
+        // the Map panel is small: Maps draws its buttons and sheets smaller there, so the map shows
+        screen.scale = if (target === mapHolder) MAP_PANEL_SCALE else 1f
         if (v.parent === target) return
         (v.parent as? android.view.ViewGroup)?.removeView(v)
         target.addView(v, 0, FrameLayout.LayoutParams(-1, -1))

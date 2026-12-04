@@ -41,7 +41,11 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
     var streaming = false
         private set
 
-    private val dpi = context.resources.displayMetrics.densityDpi
+    private val baseDpi = context.resources.displayMetrics.densityDpi
+    private val dpi get() = (baseDpi * scale).toInt()
+    /** Draw the phone's app smaller than the bike's own density (1 = same size). A change reconnects. */
+    var scale = 1f
+        set(v) { if (field != v) { field = v; stop(); view.removeCallbacks(settled); view.postDelayed(settled, 350) } }
     private var box: Pair<Int, Int>? = null   // stage size we ask the phone for
     private var video: Pair<Int, Int>? = null // size the phone actually sends
     private var surfaceReady = false
