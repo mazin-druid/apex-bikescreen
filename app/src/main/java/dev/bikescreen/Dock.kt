@@ -171,7 +171,8 @@ class BikeActivity : Activity() {
     // ride game (rewards smooth riding, never speed)
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     private var profile = RideProfile.STREET
-    private var rideStats = RideStats()
+    private val recorder = RideRecorder()
+    private val recording get() = recorder.recording
 
     // lean angle from this phone's gyro (it's bolted to the bike); see LeanEstimator
     private val leanEst = LeanEstimator()
@@ -198,8 +199,7 @@ class BikeActivity : Activity() {
             leanEst.onGyro(v[0], v[1], v[2], dt, (BikeState.speed ?: 0) / 3.6f)
             if (!leanEst.calibrated) return
             if (!was) saveLevel() // it just levelled itself
-            rideStats.lean(leanEst.lean)
-            if (recording && BikeState.lean == null) rideTrack.lean(leanEst.lean) // a simulated lean replaces the sensor
+            if (BikeState.lean == null) recorder.lean(leanEst.lean) // a simulated lean replaces the sensor
             // a simulated lean from the main phone wins (bench testing)
             if (BikeState.lean == null && ::roadScene.isInitialized) roadScene.measuredLean = leanEst.lean
             if (BikeState.lean == null) showLean(leanEst.lean)
@@ -254,15 +254,12 @@ class BikeActivity : Activity() {
     private lateinit var stopLeanL: TextView
     private lateinit var stopLeanR: TextView
     private lateinit var stopHero: View
-    private var rideStart = 0L // the session's ride id in the log
-    private var rideTrack = RideTrack()
-    private var recording = false   // a ride runs from Start (or a Maps route starting) to End
     private var rideByNav = false   // started by Google Maps: ends when the route ends
     private var hadNav = false
 
     /** The bike phone's own GPS: the route, distance and climb for the ride report. */
     private val gps = android.location.LocationListener { l ->
-        if (recording) rideTrack.location(l.latitude, l.longitude, if (l.hasAltitude()) l.altitude else null,
+        recorder.location(l.latitude, l.longitude, if (l.hasAltitude()) l.altitude else null,
             if (l.hasAccuracy()) l.accuracy else 99f, BikeState.speed ?: (l.speed * 3.6f).toInt())
     }
 
@@ -277,10 +274,7 @@ class BikeActivity : Activity() {
 
     private fun startRide(byNav: Boolean) {
         if (recording) return
-        recording = true; rideByNav = byNav
-        rideStats = RideStats(profile.harshAccel, profile.harshBrake)
-        rideTrack = RideTrack()
-        rideStart = System.currentTimeMillis()
+        recorder.begin(profile); rideByNav = byNav
         startGps()
         Toast.makeText(this, if (byNav) "Ride started with your route" else "Ride started", Toast.LENGTH_SHORT).show()
         render()
@@ -288,11 +282,14 @@ class BikeActivity : Activity() {
 
     private fun endRide() {
         if (!recording) return
-        recording = false
         getSystemService(android.location.LocationManager::class.java)?.removeUpdates(gps)
-        if (rideStats.movingMs < 60_000) {
+        val ride = recorder.end()
+        if (ride == null) {
             Toast.makeText(this, "Ride under a minute: not saved", Toast.LENGTH_SHORT).show()
-        } else showStopCard()
+        } else {
+            showStopCard()
+            Thread { RideLog.save(applicationContext, ride.first, ride.second); BikeState.syncRides?.invoke() }.start()
+        }
         render()
     }
     private var lastManeuver: String? = null
@@ -328,7 +325,7 @@ class BikeActivity : Activity() {
         // Turns | Map on the main panel, like a car unit: the live map sits beside music and apps
         mapMode = getSharedPreferences("bikescreen", MODE_PRIVATE).getBoolean("mapMode", false)
         profile = RideProfile.of(getSharedPreferences("bikescreen", MODE_PRIVATE).getString("rideProfile", null))
-        rideStats = RideStats(profile.harshAccel, profile.harshBrake)
+        recorder.reset(profile)
         getSharedPreferences("bikescreen", MODE_PRIVATE).getString("leanUp", null)
             ?.split(',')?.mapNotNull { it.toFloatOrNull() }?.takeIf { it.size == 3 }
             ?.let { leanEst.setUp(it.toFloatArray()) }
@@ -1262,8 +1259,7 @@ class BikeActivity : Activity() {
     private val rideTick = object : Runnable {
         override fun run() {
             BikeState.speed?.takeIf { recording }?.let { kmh ->
-                rideTrack.speed(kmh, android.os.SystemClock.elapsedRealtime())
-                when (rideStats.update(kmh, android.os.SystemClock.elapsedRealtime())) {
+                when (recorder.tick(kmh, android.os.SystemClock.elapsedRealtime())) {
                     RideStats.Event.HARSH_ACCEL, RideStats.Event.HARSH_BRAKE -> {
                         // a short amber flash on the gauge, nothing more — no drama while moving
                         gauge.tone = Palette.AMBER
@@ -1285,10 +1281,10 @@ class BikeActivity : Activity() {
     private val calm = Runnable { gauge.tone = Palette.GREEN }
 
     private fun updateRideUi() {
-        val sm = rideStats.smooth
+        val sm = recorder.stats.smooth
         smoothScore.text = sm.toString()
         smoothScore.setTextColor(when { sm >= 85 -> Palette.GREEN; sm >= 70 -> Palette.AMBER; else -> Palette.RED })
-        val streakMin = rideStats.streakMs / 60_000
+        val streakMin = recorder.stats.streakMs / 60_000
         smoothCaption.text = if (streakMin >= 1) "smooth, $streakMin min streak" else "smooth"
     }
 
@@ -1339,7 +1335,7 @@ class BikeActivity : Activity() {
     private fun cycleProfile(): RideProfile {
         profile = profile.next()
         getSharedPreferences("bikescreen", MODE_PRIVATE).edit().putString("rideProfile", profile.name).apply()
-        rideStats = RideStats(profile.harshAccel, profile.harshBrake) // a fresh ride with the new bike's rules
+        recorder.reset(profile) // a fresh ride with the new bike's rules
         updateRideUi()
         render()
         return profile
@@ -1463,13 +1459,13 @@ class BikeActivity : Activity() {
             visibility = View.GONE
             isClickable = true
             // tap the summary: the full report (saved on a background thread, so give it a moment)
-            setOnClickListener { hideStopCard(); val id = rideStart; main.postDelayed({ openReport(id) }, 300) }
+            setOnClickListener { hideStopCard(); val id = recorder.start; main.postDelayed({ openReport(id) }, 300) }
             addView(panel, FrameLayout.LayoutParams(dp(if (landscape) 420 else 330), -2))
         }
     }
 
     private fun showStopCard() {
-        val st = rideStats
+        val st = recorder.stats
         stopVerdict.text = st.verdict()
         stopCard.visibility = View.VISIBLE
         stopCard.alpha = 0f; stopCard.scaleX = 0.94f; stopCard.scaleY = 0.94f
@@ -1482,28 +1478,11 @@ class BikeActivity : Activity() {
         stopHero.visibility = if (maxOf(st.maxLeanLeft, st.maxLeanRight) > 0) View.VISIBLE else View.GONE
         countUp(stopLeanL, st.maxLeanLeft, "°")
         countUp(stopLeanR, st.maxLeanRight, "°")
-        logRide()
         main.removeCallbacks(hideStop)
         main.postDelayed(hideStop, 12_000)
     }
 
     private val hideStop = Runnable { hideStopCard() }
-
-    private fun logRide() {
-        val st = rideStats
-        if (rideStart == 0L) rideStart = System.currentTimeMillis() - st.movingMs
-        val tr = rideTrack
-        val ride = RideLog.Ride(rideStart, (st.movingMs / 60_000L).toInt(), st.topKmh, st.smooth,
-            st.maxLeanLeft, st.maxLeanRight, st.harshEvents,
-            km = tr.meters / 1000.0, climb = tr.climb.toInt(), maxAlt = tr.maxAlt?.toInt(),
-            cornersL = tr.cornersLeft, cornersR = tr.cornersRight, hardestCorner = tr.hardestCornerDeg,
-            cornerLat = tr.hardestCorner?.lat, cornerLon = tr.hardestCorner?.lon,
-            best060 = tr.best060, best0100 = tr.best0100, brake = tr.hardestBrake,
-            nightPct = if (tr.movingMs > 0) (tr.nightMs * 100 / tr.movingMs).toInt() else 0,
-            lat = tr.start?.lat, lon = tr.start?.lon)
-        val pts = ArrayList(tr.points)
-        Thread { RideLog.save(applicationContext, ride, pts); BikeState.syncRides?.invoke() }.start()
-    }
 
     /** One ride's full report, over everything. */
     private fun openReport(start: Long) {
@@ -2014,7 +1993,7 @@ class BikeActivity : Activity() {
         roadScene.speed = ((kmh ?: 0).toFloat() / profile.gaugeMax).coerceIn(0f, 1f)
         roadScene.measuredLean = BikeState.lean?.toFloat() ?: leanEst.lean.takeIf { leanEst.calibrated }
         showLean(BikeState.lean?.toFloat() ?: leanEst.lean.takeIf { leanEst.calibrated })
-        BikeState.lean?.let { rideStats.lean(it.toFloat()); if (recording) rideTrack.lean(it.toFloat()) } // a simulated lean counts like a measured one
+        BikeState.lean?.let { recorder.lean(it.toFloat()) } // a simulated lean counts like a measured one
         speedView.setTextColor(if (kmh == null) Palette.DIM else Palette.TEXT) // dim 0 until GPS has a fix
         speedView.visibility = if (kmh == null && !landscape) View.GONE else View.VISIBLE
         railSpeed.text = kmh?.let { "$it km/h" } ?: ""
