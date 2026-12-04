@@ -80,6 +80,13 @@ object ProjectionHost {
     }
 
     /** Let the helper grant our permissions and revive Touch control if Android stopped it. */
+    /** Leaving the main role: the helper quits, and the bike's screen with the apps on it goes too. */
+    fun quit(ctx: android.content.Context) {
+        appCtx = ctx.applicationContext
+        helper = null
+        io.execute { SelfAdb.control(secret, "EXIT") }
+    }
+
     fun heal() {
         if (helper == null) return
         val touchDown = TouchService.instance == null

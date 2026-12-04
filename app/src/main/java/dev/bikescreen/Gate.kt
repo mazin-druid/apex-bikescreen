@@ -76,6 +76,15 @@ fun Activity.batteryNeed() = Need(
             android.net.Uri.parse("package:$packageName")))
     })
 
+/** Display over other apps: the ride bubble floats over Google Maps. */
+fun Activity.overlayNeed() = Need(
+    "Display over other apps", "The ride bubble with your speed and lean floats over Google Maps.",
+    done = { android.provider.Settings.canDrawOverlays(this) },
+    open = {
+        startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            android.net.Uri.parse("package:$packageName")))
+    })
+
 /** Location switched on: GPS speed, finding the bike over Bluetooth, and Android only names Wi-Fi networks with it on. */
 fun Activity.locationNeed(why: String) = Need(
     "Location on", why,

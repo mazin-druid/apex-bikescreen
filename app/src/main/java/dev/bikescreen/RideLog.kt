@@ -19,7 +19,8 @@ object RideLog {
         val nightPct: Int = 0, val lat: Double? = null, val lon: Double? = null,
         val weather: String? = null,
     ) {
-        val avgKmh get() = if (minutes > 0) km / (minutes / 60.0) else 0.0
+        // ponytail: minutes are whole, so a short ride's average runs high; capped at the top speed
+        val avgKmh get() = if (minutes > 0) (km / (minutes / 60.0)).coerceAtMost(topKmh.toDouble()) else 0.0
     }
 
     private fun file(ctx: Context) = File(ctx.filesDir, "rides.jsonl")

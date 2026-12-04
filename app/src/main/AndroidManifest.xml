@@ -32,6 +32,8 @@
     <uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />
     <!-- Main phone: riding speed from GPS (already on for navigation); bike phone: creating the private Wi-Fi on Android 12 -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <!-- Just this phone: the ride bubble over Google Maps -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
 
     <!-- Android 11+ hides other apps unless we ask: needed for the Maps / Apps buttons -->
@@ -65,6 +67,8 @@
             android:foregroundServiceType="connectedDevice|location" />
         <service android:name=".BikeLinkService" android:exported="false"
             android:foregroundServiceType="connectedDevice" />
+        <service android:name=".SoloRideService" android:exported="false"
+            android:foregroundServiceType="location" />
 
         <!-- Reads music sessions, Google Maps directions and caller names on the main phone -->
         <service

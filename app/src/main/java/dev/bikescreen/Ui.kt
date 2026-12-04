@@ -344,6 +344,7 @@ class MainActivity : Activity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         debugPair(intent)
+        openReport(intent)
     }
 
     /** Test builds: adb shell am start -n dev.bikescreen/.MainActivity --es pair "bikescreen:<id>:<key>" stands in for the camera. */
@@ -354,6 +355,7 @@ class MainActivity : Activity() {
 
     private fun choose(role: String) {
         prefs.edit().putString("role", role).apply()
+        gateOnce.reset() // a new role has its own list of needs
         continueAs(role)
     }
 
@@ -384,9 +386,93 @@ class MainActivity : Activity() {
             }.onFailure { startActivity(bike) }
             finish()
         } else {
-            showMain()
+            if (role == "solo") showSolo() else showMain()
             checkGate() // straight on to anything else this phone still needs
         }
+    }
+
+    // ---------- Just this phone ----------
+
+    private var soloRoot: FrameLayout? = null
+
+    private fun showSolo() {
+        onPicker = false
+        ProjectionHost.quit(this) // a helper left from the two-phone setup would keep Maps on the bike's screen
+        val root = FrameLayout(this)
+        soloRoot = root
+        val ridesList = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val ride = pill("Start ride", Palette.SIGN, 22f, Palette.INK) {
+            if (SoloRideService.running) startService(Intent(this, SoloRideService::class.java).setAction(STOP_ACTION))
+            else startSolo()
+        }
+        var shown = -1
+        refreshUi = {
+            ride.text = if (SoloRideService.running) "Stop ride" else "Start ride"
+            val all = RideLog.all(this).sortedByDescending { it.start }
+            if (all.size != shown) {
+                shown = all.size
+                ridesList.removeAllViews()
+                if (all.isEmpty()) ridesList.addView(text(16f, Palette.DIM, lines = 4).apply {
+                    text = "No rides yet. Tap Start ride: Google Maps opens with your speed and lean floating over it."
+                })
+                else RideReport.fillList(this, ridesList, all) { showReport(it) }
+            }
+        }
+        root.addView(page {
+            addView(text(32f, bold = true).apply { text = "Apex" })
+            addView(text(16f, Palette.DIM).apply { text = "Just this phone"; setPadding(0, dp(4), 0, dp(20)) })
+            addView(ride, LinearLayout.LayoutParams(-1, dp(72)).apply { val m = dp(6); setMargins(m, m, m, dp(24)) })
+            addView(text(22f, bold = true).apply { text = "Rides"; setPadding(dp(6), 0, 0, dp(8)) })
+            addView(ridesList, wrap(0))
+            addView(text(15f, Palette.DIM).apply {
+                text = "Change role"
+                gravity = Gravity.CENTER
+                onTap {
+                    stopService(Intent(this@MainActivity, SoloRideService::class.java))
+                    prefs.edit().remove("role").apply()
+                    showPicker()
+                }
+            }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(28) })
+        }, FrameLayout.LayoutParams(-1, -1))
+        setContentView(root)
+        refreshUi?.invoke()
+        gateNeeds = listOf(
+            permissionsNeed("solo", "Apex reads your speed and route from this phone's GPS."),
+            locationNeed("Apex needs Location on for your speed and route."),
+            overlayNeed(),
+            batteryNeed(),
+        )
+        openReport(intent)
+    }
+
+    private fun startSolo() {
+        val need = missing("solo")
+        if (need.isNotEmpty()) return requestPermissions(need.toTypedArray(), Gate.REQUEST)
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(this, "Allow Apex to display over other apps, then tap Start ride", Toast.LENGTH_LONG).show()
+            return overlayNeed().open()
+        }
+        startForegroundService(Intent(this, SoloRideService::class.java))
+        // on this phone's own screen (not a bike screen left over from the two-phone setup)
+        val here = android.app.ActivityOptions.makeBasic().setLaunchDisplayId(android.view.Display.DEFAULT_DISPLAY).toBundle()
+        packageManager.getLaunchIntentForPackage(PhoneListener.MAPS)?.let { startActivity(it, here) }
+            ?: Toast.makeText(this, "Install Google Maps for directions; Apex still records the ride", Toast.LENGTH_LONG).show()
+    }
+
+    /** A ride just stopped from the bubble: show its report. */
+    private fun openReport(i: Intent) {
+        val start = i.getLongExtra("report", 0L).takeIf { it != 0L } ?: return
+        i.removeExtra("report")
+        showReport(start)
+    }
+
+    private fun showReport(start: Long) {
+        val root = soloRoot ?: return
+        val all = RideLog.all(this)
+        val ride = all.firstOrNull { it.start == start } ?: return
+        var v: View? = null
+        v = RideReport.build(this, ride, all) { root.removeView(v) }
+        root.addView(v, FrameLayout.LayoutParams(-1, -1))
     }
 
     private fun page(build: LinearLayout.() -> Unit) = ScrollView(this).apply {
@@ -400,6 +486,7 @@ class MainActivity : Activity() {
     }
 
     private fun showPicker() {
+        soloRoot = null
         refreshUi = null
         onPicker = true
         fun choice(title: String, sub: String, accent: Int, role: String) = card().apply {
@@ -408,7 +495,7 @@ class MainActivity : Activity() {
             setPadding(dp(24), dp(28), dp(24), dp(28))
             addView(View(context).apply { background = rounded(accent, 6) }, LinearLayout.LayoutParams(dp(36), dp(6)))
             addView(text(24f, bold = true).apply { text = title; setPadding(0, dp(14), 0, dp(4)) })
-            addView(text(15f, Palette.DIM, lines = 2).apply { text = sub })
+            addView(text(15f, Palette.DIM, lines = 3).apply { text = sub })
             onTap { choose(role) }
         }
         setContentView(page {
@@ -416,10 +503,12 @@ class MainActivity : Activity() {
             addView(text(16f, Palette.DIM).apply { text = "Which phone is this?"; setPadding(0, dp(4), 0, dp(20)) })
             addView(choice("Main phone", "Stays in your pocket. Shares music, Maps and calls.", Palette.SIGN, "main"), wrap())
             addView(choice("Bike screen", "Mounted on the handlebar. Shows everything big.", Palette.GREEN, "bike"), wrap())
+            addView(choice("Just this phone", "Ride with Google Maps on this phone. Apex adds speed, lean and your ride stats.", Palette.TEXT, "solo"), wrap())
         })
     }
 
     private fun showMain() {
+        soloRoot = null
         onPicker = false
         lastMainSig = "" // fresh boxes: draw once
         val nm = getSystemService(NotificationManager::class.java)
@@ -639,6 +728,7 @@ class MainActivity : Activity() {
                     gravity = Gravity.CENTER
                     onTap {
                         stopService(Intent(this@MainActivity, MainLinkService::class.java))
+                        ProjectionHost.quit(this@MainActivity)
                         prefs.edit().remove("role").apply()
                         showPicker()
                     }
