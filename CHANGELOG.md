@@ -3,6 +3,28 @@
 All notable changes to BikeScreen. Versions are the app's `versionName`;
 each debug APK is named `BikeScreen-v<version>-debug.apk`.
 
+## v0.53.0
+- **Just this phone.** A third choice in "Which phone is this?": one phone on the handlebar. Start
+  ride opens Google Maps with a small bubble over it showing speed, lean and ride time. Drag it
+  anywhere; tap it for Stop ride and Open Apex. Stopping saves the ride and opens its report. Music
+  and calls stay in Android's own notification shade. Needs "Display over other apps".
+- **Simple casting is the default.** Apps on the bike work without Developer options (screen
+  recording plus Touch control). **Screen-off mode** is now an optional last step in Setup; once
+  it's set up Apex always uses it, and falls back to Simple when it can't start.
+- **Apex asks for what's missing every time you open it** or come back to it: permissions,
+  notification access, battery, Touch control, Location. One ask per visit; Later never loops.
+- **Saving the bike Wi-Fi.** When Android won't save it from Apex (One UI, or the "Save this
+  network?" sheet with unreadable colours on ColorOS, which is Android's own screen), the bike shows
+  a Wi-Fi QR: scan it with the phone's camera and tap Join. Apex notices the phone joined by
+  itself and carries on. The bike's Wi-Fi now keeps the same address across restarts, so
+  "Always allow" for Wireless debugging is asked once.
+- **Bike screen:** music controls in the floating ball's menu (prev, play, next, volume). In split
+  screen the music card restacks when narrow, and the Map panel draws Maps smaller so its own
+  buttons don't cover the map.
+- A short ride's average speed no longer shows above its top speed.
+- Switching away from Main phone stops the Screen-off helper (it kept Google Maps on an invisible
+  screen).
+
 ## v0.52.0
 - **No Bluetooth pairing prompts.** Apex has its own link: the bike's QR carries a secret key, the
   two phones prove they both have it, and every message is encrypted (AES-GCM, fresh keys each
