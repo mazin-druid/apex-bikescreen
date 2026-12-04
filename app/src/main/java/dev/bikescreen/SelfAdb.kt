@@ -200,7 +200,7 @@ object SelfAdb {
         if (password != null) {
             MainState.publish("Q|apex-${Link.hex(Link.random16()).take(8)}|$password")
             MainWifi.hold(true) // back on your normal Wi-Fi until paired (the Bluetooth link stays)
-            askForCode(app, "Tap the words Wireless debugging, then Pair device with QR code, and point this phone at the bike screen. (Apex uses your normal Wi-Fi for this, then rejoins the bike's.)", box = false)
+            askForCode(app, "Tap the words Wireless debugging, then Pair device with QR code, and point this phone at the bike screen. (Wi-Fi switches over for a few seconds.)", box = false)
         } else {
             askForCode(app, "Tap the words Wireless debugging, then Pair device with pairing code. Apex asks for the 6 digits as soon as they show.", box = false)
         }

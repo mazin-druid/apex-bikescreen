@@ -13,8 +13,10 @@ each debug APK is named `BikeScreen-v<version>-debug.apk`.
   own Wireless debugging, by pointing "Pair device with QR code" at the bike screen (nothing to
   type). Apex then turns on notification access, Touch control, battery unrestricted and dark mode
   itself. Without the bike linked it falls back to the 6-digit code, asked for only once the code is
-  on screen. Wireless debugging needs a Wi-Fi the phone joined itself, so Apex steps off the bike
-  Wi-Fi during pairing and rejoins after.
+  on screen. Wireless debugging needs a Wi-Fi the phone joined itself, so Setup first asks to
+  **save the bike's Wi-Fi** as a normal network ("Save this network?"). On the road the phone then
+  joins it by itself, keeps internet on mobile data, and Wireless debugging works without any home
+  Wi-Fi. Apex steps off its own bike connection for a few seconds while saving and pairing.
 - Forget no longer sends you to Bluetooth settings (there's no Bluetooth pairing to undo).
 - Touch control is seen as on after Setup restarts it (it used to look off until Apex restarted).
 

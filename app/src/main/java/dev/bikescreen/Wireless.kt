@@ -85,9 +85,17 @@ object BikeWifi {
     }
 }
 
-/** MAIN phone: joins the bike's private network without touching your internet. */
+/**
+ * MAIN phone: joins the bike's private network without touching your internet.
+ * Two ways in: the phone's own connection to it (it's saved as a normal network by Setup's helper,
+ * so on the road the phone joins it by itself and keeps mobile data for internet), or, when the
+ * phone is on another Wi-Fi (home), Apex's own request for it. The phone's own way is preferred:
+ * Wireless debugging only runs on a Wi-Fi the phone joined itself.
+ */
 object MainWifi {
     private var callback: ConnectivityManager.NetworkCallback? = null
+    private var watch: ConnectivityManager.NetworkCallback? = null
+    private var system: Network? = null // the bike Wi-Fi as the phone joined it itself
     private var joined: String? = null
     var network: Network? = null
         private set
@@ -106,7 +114,36 @@ object MainWifi {
         creds = name to pass
         onChanged = changed
         want = true
-        request()
+        watchSystem()
+        // give the phone's own join a moment to be seen before asking for the network ourselves
+        main.removeCallbacks(rejoin)
+        main.postDelayed(rejoin, 2000)
+    }
+
+    private fun watchSystem() {
+        val ctx = appCtx ?: return
+        if (watch != null) return
+        val cb = object : ConnectivityManager.NetworkCallback(ConnectivityManager.NetworkCallback.FLAG_INCLUDE_LOCATION_INFO) {
+            override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) {
+                val ssid = (caps.transportInfo as? android.net.wifi.WifiInfo)?.ssid?.removeSurrounding("\"")
+                main.post {
+                    if (ssid == null || ssid != creds?.first || system == n) return@post
+                    system = n
+                    if (want && network == null) { unregister(); network = n; onChanged?.invoke() }
+                }
+            }
+            override fun onLost(n: Network) {
+                main.post {
+                    if (system != n) return@post
+                    system = null
+                    if (network == n) { network = null; onChanged?.invoke(); scheduleRejoin() }
+                }
+            }
+        }
+        watch = cb
+        ctx.getSystemService(ConnectivityManager::class.java).registerNetworkCallback(
+            NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+                .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), cb)
     }
 
     /** Try joining the bike Wi-Fi again now (Setup's Fix button). */
@@ -117,6 +154,7 @@ object MainWifi {
         val (name, pass) = creds ?: return
         if (!want) return
         unregister()
+        system?.let { network = it; onChanged?.invoke(); return } // the phone is on it already
         val cm = ctx.getSystemService(ConnectivityManager::class.java)
         val spec = WifiNetworkSpecifier.Builder().setSsid(name).setWpa2Passphrase(pass).build()
         val req = NetworkRequest.Builder()
@@ -168,6 +206,9 @@ object MainWifi {
         want = false
         main.removeCallbacks(rejoin)
         unregister()
+        watch?.let { runCatching { ctx.getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(it) } }
+        watch = null
+        system = null
         joined = null
         network = null
         creds = null

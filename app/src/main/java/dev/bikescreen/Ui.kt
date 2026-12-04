@@ -295,6 +295,8 @@ internal fun Context.iconButton(kind: String, color: Int = Palette.RAISED, actio
 
 // ---------- role picker + main phone setup ----------
 
+private const val SAVE_WIFI = 41
+
 class MainActivity : Activity() {
     private val prefs by lazy { getSharedPreferences("bikescreen", MODE_PRIVATE) }
     private val saved by lazy { Saved(this) }
@@ -509,7 +511,7 @@ class MainActivity : Activity() {
                 if (Settings.Global.getInt(contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 0) {
                     Toast.makeText(this, "Tap Build number 7 times, then come back", Toast.LENGTH_LONG).show()
                     startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))
-                } else SelfAdb.startPairing(this)
+                } else if (!saveBikeWifi()) SelfAdb.startPairing(this)
             },
             Step(
                 "Notification access",
@@ -983,6 +985,37 @@ class MainActivity : Activity() {
                 // no Google Play services (e.g. Huawei): Nearby still works
                 Toast.makeText(this, "Can't open the scanner on this phone. Pick your bike under Nearby.", Toast.LENGTH_LONG).show()
             }
+    }
+
+    /**
+     * Android's "Save network?" for the bike Wi-Fi, once: saved like any Wi-Fi you add yourself, the phone
+     * joins it on its own on the road (internet stays on mobile data), and Wireless debugging runs on it,
+     * which it won't on a Wi-Fi an app asked for. So pairing never needs a home Wi-Fi. False if not needed.
+     */
+    private fun saveBikeWifi(): Boolean {
+        val (name, pass) = MainWifi.credentials ?: return false
+        if (getSharedPreferences("bikescreen", MODE_PRIVATE).getString("wifiSaved", null) == name) return false
+        val bike = android.net.wifi.WifiNetworkSuggestion.Builder().setSsid(name).setWpa2Passphrase(pass).build()
+        // off Apex's own connection first: until Android has dropped it (about half a second), it counts
+        // the network as already saved, and its "Save network?" closes without saving anything
+        MainWifi.hold(true)
+        window.decorView.postDelayed({
+            runCatching {
+                startActivityForResult(Intent(Settings.ACTION_WIFI_ADD_NETWORKS)
+                    .putParcelableArrayListExtra(Settings.EXTRA_WIFI_NETWORK_LIST, arrayListOf(bike)), SAVE_WIFI)
+            }.onFailure { SelfAdb.startPairing(this) }
+        }, 2000)
+        return true
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode != SAVE_WIFI) return super.onActivityResult(requestCode, resultCode, data)
+        val results = data?.getIntegerArrayListExtra(Settings.EXTRA_WIFI_NETWORK_RESULT_LIST)
+        if (resultCode == RESULT_OK && !results.isNullOrEmpty() && results.all {
+                it == Settings.ADD_WIFI_RESULT_SUCCESS || it == Settings.ADD_WIFI_RESULT_ALREADY_EXISTS }) {
+            MainWifi.credentials?.let { getSharedPreferences("bikescreen", MODE_PRIVATE).edit().putString("wifiSaved", it.first).apply() }
+        }
+        SelfAdb.startPairing(this) // on to the pairing QR either way (home Wi-Fi works too)
     }
 
     private fun startLink() {
