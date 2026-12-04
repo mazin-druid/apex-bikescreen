@@ -162,6 +162,7 @@ class BikeActivity : Activity() {
     private var openPkg: String? = null
     private var mainOff = false
     private var railMoon: View? = null
+    private var railPlay: Icon? = null
     private var homeMoon: View? = null
     private var lastPhoneDark: Boolean? = null
 
@@ -1000,12 +1001,16 @@ class BikeActivity : Activity() {
             // any touch on the dock keeps it out a little longer
             override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean { bumpDock(); return super.dispatchTouchEvent(ev) }
         }.apply {
-            orientation = LinearLayout.VERTICAL
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             background = glass(30) // floating glass, like the ball
             elevation = dp(8).toFloat()
             setPadding(dp(5), dp(5), dp(5), dp(5))
         }
+        // two columns: the controls, and music (so a song can be skipped without leaving the app)
+        val keys = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
+        val music = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER }
+        r.addView(keys); r.addView(music)
         val d = 48
         fun lp() = LinearLayout.LayoutParams(dp(d), dp(d)).apply { val m = dp(3); setMargins(m, m, m, m) }
         railApp = ImageView(this).apply {
@@ -1021,18 +1026,22 @@ class BikeActivity : Activity() {
             elevation = dp(4).toFloat()
         }
         // Home first and in the accent colour: one tap from any app back to the bike home screen
-        r.addView(Icon(this, "home").apply {
+        keys.addView(Icon(this, "home").apply {
             tint = Palette.INK
             background = keyBg(Palette.SIGN, d / 2)
             val p = dp(d / 4); setPadding(p, p, p, p)
             onTap { goHome() }
         }, lp())
-        r.addView(roundButton("grid", d, Palette.RAISED) { openLauncher() }, lp())
-        r.addView(roundButton("back", d) { if (screen.streaming) screen.back() else goHome() }, lp())
-        r.addView(roundButton("minus", d) { send("VDN") }, lp())
-        r.addView(roundButton("plus", d) { send("VUP") }, lp())
+        keys.addView(roundButton("grid", d, Palette.RAISED) { openLauncher() }, lp())
+        keys.addView(roundButton("back", d) { if (screen.streaming) screen.back() else goHome() }, lp())
         railMoon = roundButton("moon", d) { togglePhoneScreen() }
-        r.addView(railMoon, lp())
+        keys.addView(railMoon, lp())
+        music.addView(roundButton("prev", d) { send("PREV") }, lp())
+        railPlay = roundButton("play", d, Palette.RAISED) { send("PLAY") } as Icon
+        music.addView(railPlay, lp())
+        music.addView(roundButton("next", d) { send("NEXT") }, lp())
+        music.addView(roundButton("minus", d) { send("VDN") }, lp())
+        music.addView(roundButton("plus", d) { send("VUP") }, lp())
         return r
     }
 
@@ -1961,6 +1970,7 @@ class BikeActivity : Activity() {
         tintMusicCard(art)
         artist.text = s.media?.getOrNull(2)?.ifEmpty { null } ?: " "
         play.kind = if (s.media?.getOrNull(3) == "1") "pause" else "play"
+        railPlay?.kind = play.kind
 
         if (openPkg == null) fillPinned()
 
