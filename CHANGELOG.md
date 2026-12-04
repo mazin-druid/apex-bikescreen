@@ -17,6 +17,10 @@ each debug APK is named `BikeScreen-v<version>-debug.apk`.
 - Screen sharing asks for the entire screen on Android 14+ (no more "Share one app" default).
 - Notification access and Touch control Fix open Apex's own switch where the phone allows it.
 - Main phone's home card button says Fix, matching the hints.
+- Control Center fits landscape again with the new tile: 4 across, two rows, Volume visible.
+- Bike setup: the battery prompt now shows on top of the bike screen (it used to open behind it).
+- Mirror mode opens the app itself when Touch control is off, where Android allows it (right after
+  Share screen). Touch control's text now says it's what lets the bike open Maps and apps.
 
 ## v0.49.0
 - **No Shizuku needed.** BikeScreen has its own adb: pair once with Wireless debugging (6-digit

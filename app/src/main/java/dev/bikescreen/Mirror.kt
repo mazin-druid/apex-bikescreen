@@ -75,7 +75,7 @@ class MirrorActivity : Activity() {
             val n = android.app.Notification.Builder(ctx, "link")
                 .setSmallIcon(android.R.drawable.ic_menu_slideshow)
                 .setContentTitle("Show your apps on the bike screen")
-                .setContentText("Tap, then choose Start")
+                .setContentText("Tap, then Share screen")
                 .setContentIntent(tap)
                 .setAutoCancel(true)
                 .build()
@@ -222,6 +222,17 @@ class MirrorService : Service() {
         }
     }
 
+    /**
+     * Touch control opens apps from the background; without it, try ourselves (Android allows it while
+     * "Display over other apps" is on, and some phones allow it while recording the screen).
+     */
+    private fun open(pkg: String) {
+        TouchService.instance?.let { return it.open(pkg) }
+        val launch = packageManager.getLaunchIntentForPackage(pkg) ?: return
+        runCatching { startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .onFailure { android.util.Log.w("BikeScreen", "can't open $pkg without Touch control: $it") }
+    }
+
     /** Bike commands, mapped from video pixels to real screen pixels. */
     private fun controls(input: DataInputStream, socket: Socket, w: Int, h: Int, phoneW: Int, phoneH: Int) {
         try {
@@ -229,7 +240,7 @@ class MirrorService : Service() {
                 val p = input.readUTF().split(' ')
                 val touch = TouchService.instance
                 when (p[0]) {
-                    "OPEN" -> p.getOrNull(1)?.let { pkg -> main.post { TouchService.instance?.open(pkg) } }
+                    "OPEN" -> p.getOrNull(1)?.let { pkg -> main.post { open(pkg) } }
                     "KEY" -> if (p.getOrNull(1) == "4") main.post { touch?.back() }
                     "TOUCH" -> if (p.size >= 4) {
                         val x = p[2].toFloat() * phoneW / w

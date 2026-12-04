@@ -373,11 +373,13 @@ class MainActivity : Activity() {
                 return showPicker()
             }
             // ColorOS / OneUI won't let a battery-restricted app start its Wi-Fi network: ask once
+            // the bike screen first, the battery prompt on top of it (the other way round hid the prompt)
+            val bike = Intent(this, BikeActivity::class.java)
             val pm = getSystemService(PowerManager::class.java)
-            if (!pm.isIgnoringBatteryOptimizations(packageName)) runCatching {
-                startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
-            }
-            startActivity(Intent(this, BikeActivity::class.java))
+            if (pm.isIgnoringBatteryOptimizations(packageName)) startActivity(bike)
+            else runCatching {
+                startActivities(arrayOf(bike, Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))))
+            }.onFailure { startActivity(bike) }
             finish()
         } else {
             showMain()
@@ -517,7 +519,7 @@ class MainActivity : Activity() {
             // Touch control (Accessibility): taps in Mirror mode, and the volume-hold wake in every mode.
             Step(
                 "Touch control",
-                "Taps from the bike (Mirror mode) and the 3-second volume hold that wakes this phone while riding. Greyed out? App info → ⋮ → Allow restricted settings",
+                "Lets the bike open Maps and apps and tap them (Mirror mode: Android won't let Apex open apps from the background without it), and the 3-second volume hold that wakes this phone. Greyed out? App info → ⋮ → Allow restricted settings",
                 { TouchService.instance != null },
                 show = { true }
             ) {
@@ -525,7 +527,7 @@ class MainActivity : Activity() {
                     ProjectionHost.heal() // the helper switches it on for us
                     Toast.makeText(this, "Turning Touch control on…", Toast.LENGTH_SHORT).show()
                 } else {
-                    Toast.makeText(this, "Turn Apex touch control on", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Downloaded apps → Apex touch control → On", Toast.LENGTH_LONG).show() // some phones open the whole list
                     // straight to Apex's own switch (Android 13+), not the whole Accessibility list
                     runCatching {
                         startActivity(Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
@@ -557,7 +559,7 @@ class MainActivity : Activity() {
                 if (ProjectionHost.running) ProjectionHost.status
                 else if (ProjectionHost.useHelper(this)) ProjectionHost.status.takeIf { it != "Not started" }
                     ?: "Tap Fix to start (the screen can be off while riding)."
-                else "Tap Fix, then Start, at the start of each ride."
+                else "Tap Fix, then Share screen, at the start of each ride."
             }) {
                 if (ProjectionHost.useHelper(this)) {
                     ProjectionHost.start(this) { Toast.makeText(this, ProjectionHost.status, Toast.LENGTH_LONG).show() }

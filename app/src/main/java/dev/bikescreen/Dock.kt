@@ -1518,7 +1518,7 @@ class BikeActivity : Activity() {
         val moonSub = sub(if (BikeState.phoneDark) "Off" else "On")
         ccMoon = moon; ccMoonSub = moonSub
         val modeSub = sub(PowerMode.chosen.label)
-        val grid = android.widget.GridLayout(this).apply { columnCount = if (landscape) 3 else 2 } // landscape is short: 3 across
+        val grid = android.widget.GridLayout(this).apply { columnCount = if (landscape) 4 else 2 } // landscape is short: 4 across keeps it to two rows
         fun cell(v: View) = android.widget.GridLayout.LayoutParams(
             android.widget.GridLayout.spec(android.widget.GridLayout.UNDEFINED), // rows: their own height, never stretched
             android.widget.GridLayout.spec(android.widget.GridLayout.UNDEFINED, 1f)).apply {
@@ -1556,7 +1556,7 @@ class BikeActivity : Activity() {
             setBackgroundColor(0x66000000)
             isClickable = true
             setOnClickListener { hideControls() } // tap outside closes
-            addView(panel, FrameLayout.LayoutParams(dp(if (landscape) 600 else 360), -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            addView(panel, FrameLayout.LayoutParams(if (landscape) minOf(dp(780), resources.displayMetrics.widthPixels - dp(24)) else dp(360), -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
                 topMargin = dp(12)
             })
         }
