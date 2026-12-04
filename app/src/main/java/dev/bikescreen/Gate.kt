@@ -82,9 +82,16 @@ fun Activity.locationNeed(why: String) = Need(
     done = { getSystemService(android.location.LocationManager::class.java).isLocationEnabled },
     open = { startActivity(android.content.Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)) })
 
-/** Ask for the first missing need, at most once per return to the app. */
+/**
+ * Ask for the first missing need, at most once per return to the app. A moment late: just after
+ * Apex starts, services such as Touch control haven't reported in yet and would look switched off.
+ */
 fun Activity.askNeeds(once: Gate.Once, needs: List<Need>) {
-    if (isFinishing || !once.take()) return
+    window.decorView.postDelayed({ askNow(once, needs) }, 1500)
+}
+
+private fun Activity.askNow(once: Gate.Once, needs: List<Need>) {
+    if (isFinishing || isDestroyed || !hasWindowFocus() || !once.take()) return
     val n = Gate.next(needs) ?: return
     if (n.runtime.isNotEmpty()) {
         val missing = n.runtime.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
