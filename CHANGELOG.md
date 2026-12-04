@@ -3,6 +3,21 @@
 All notable changes to BikeScreen. Versions are the app's `versionName`;
 each debug APK is named `BikeScreen-v<version>-debug.apk`.
 
+## v0.52.0
+- **No Bluetooth pairing prompts.** Apex has its own link: the bike's QR carries a secret key, the
+  two phones prove they both have it, and every message is encrypted (AES-GCM, fresh keys each
+  connection). Scanning the bike's code is the whole pairing. Bikes in Nearby say "Scan its code".
+  Bikes saved by older versions need their code scanned once. The bike's QR changed format, so both
+  phones need this version.
+- **Set up everything (once).** One step on the main phone replaces four: pair Apex with the phone's
+  own Wireless debugging, by pointing "Pair device with QR code" at the bike screen (nothing to
+  type). Apex then turns on notification access, Touch control, battery unrestricted and dark mode
+  itself. Without the bike linked it falls back to the 6-digit code, asked for only once the code is
+  on screen. Wireless debugging needs a Wi-Fi the phone joined itself, so Apex steps off the bike
+  Wi-Fi during pairing and rejoins after.
+- Forget no longer sends you to Bluetooth settings (there's no Bluetooth pairing to undo).
+- Touch control is seen as on after Setup restarts it (it used to look off until Apex restarted).
+
 ## v0.51.0
 - **Change phone role on the bike.** Control Center has a Change role tile, and Back on the bike's
   home screen asks "Leave bike screen?". Leave stops the link and opens "Which phone is this?".

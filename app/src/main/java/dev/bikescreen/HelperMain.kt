@@ -93,6 +93,9 @@ object HelperMain {
         runCatching { sh(arrayOf("pm", "grant", PKG, "android.permission.WRITE_SECURE_SETTINGS")) }
         runCatching { sh(arrayOf("appops", "set", PKG, "WRITE_SETTINGS", "allow")) }
         runCatching { sh(arrayOf("appops", "set", PKG, "ACCESS_RESTRICTED_SETTINGS", "allow")) }
+        // the rest of Setup, so pairing once is the only step: music/Maps/callers, and battery unrestricted
+        runCatching { sh(arrayOf("cmd", "notification", "allow_listener", "$PKG/$PKG.PhoneListener")) }
+        runCatching { sh(arrayOf("cmd", "deviceidle", "whitelist", "+$PKG")) }
         if (!restartTouch) return
         runCatching {
             val now = sh(arrayOf("settings", "get", "secure", "enabled_accessibility_services")).trim()

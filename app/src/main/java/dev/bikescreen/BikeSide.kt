@@ -40,12 +40,18 @@ class BikeLinkService : Service() {
     private var server: BluetoothGattServer? = null
     private lateinit var commandChar: BluetoothGattCharacteristic
     private var phone: BluetoothDevice? = null // the connected main phone
-    private var payload = 20
+    private var payload = 20 - Link.TAG
     private val outbox = ArrayDeque<String>()
     /** Ride slices for the main phone: sent only when no button press is waiting. */
     private val rideBox = ArrayDeque<String>()
     private var inFlight = false // one notification at a time
     private var advertising = false
+    /** Apex's own link (see Link): the QR's key, and this connection's session once the phone proved it has it. */
+    private val key by lazy { Link.unhex(linkKeyHex(this)) }
+    private var link: Link? = null
+    private var asking: BluetoothDevice? = null // a phone mid-handshake
+    private var nm = ByteArray(0)
+    private var nb = ByteArray(0)
 
     /** "I'm alive" every 5 s while linked, so the main phone notices if this app goes away. */
     private val ping = object : Runnable {
@@ -130,21 +136,22 @@ class BikeLinkService : Service() {
     private fun openServer() {
         val s = bt.openGattServer(this, callback) ?: return status("Could not start Bluetooth")
         server = s
-        // *_ENCRYPTED permissions force pairing, so strangers can't connect or answer your calls.
+        // Open to any phone at the Bluetooth level (so Android shows no pairing prompts); only a phone
+        // that scanned this screen's QR gets past the handshake, and every message after it is sealed.
         val state = BluetoothGattCharacteristic(
             Protocol.STATE,
             BluetoothGattCharacteristic.PROPERTY_WRITE,
-            BluetoothGattCharacteristic.PERMISSION_WRITE_ENCRYPTED
+            BluetoothGattCharacteristic.PERMISSION_WRITE
         )
         commandChar = BluetoothGattCharacteristic(
             Protocol.COMMAND,
             BluetoothGattCharacteristic.PROPERTY_NOTIFY,
-            BluetoothGattCharacteristic.PERMISSION_READ_ENCRYPTED
+            BluetoothGattCharacteristic.PERMISSION_READ
         )
         commandChar.addDescriptor(
             BluetoothGattDescriptor(
                 Protocol.CCCD,
-                BluetoothGattDescriptor.PERMISSION_READ_ENCRYPTED or BluetoothGattDescriptor.PERMISSION_WRITE_ENCRYPTED
+                BluetoothGattDescriptor.PERMISSION_READ or BluetoothGattDescriptor.PERMISSION_WRITE
             )
         )
         val service = BluetoothGattService(Protocol.SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY)
@@ -172,7 +179,7 @@ class BikeLinkService : Service() {
         }
 
         override fun onMtuChanged(device: BluetoothDevice, mtu: Int) {
-            handler.post { payload = mtu - 3 }
+            handler.post { payload = mtu - 3 - Link.TAG } // each sealed packet carries a 16-byte tag
         }
 
         override fun onDescriptorWriteRequest(
@@ -181,22 +188,8 @@ class BikeLinkService : Service() {
         ) {
             if (responseNeeded) server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
             val on = value?.contentEquals(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE) == true
-            handler.post {
-                if (on) {
-                    phone = device
-                    inFlight = false
-                    stopAdvertising() // saves battery; starts again when the phone leaves
-                    BikeState.connected = true
-                    status("Connected")
-                    BikeState.send?.invoke("APPS") // refresh the main phone's app list every connection
-                    syncRides() // and hand over any rides it hasn't got
-                    // start the private Wi-Fi and hand its details to the main phone (like a car unit)
-                    startWifi()
-                    pump()
-                } else if (device == phone) {
-                    lost()
-                }
-            }
+            // subscribing isn't enough: the phone must prove it has the key first (handshake below)
+            if (!on) handler.post { if (device == phone) lost() }
         }
 
         override fun onDescriptorReadRequest(
@@ -218,11 +211,8 @@ class BikeLinkService : Service() {
             preparedWrite: Boolean, responseNeeded: Boolean, offset: Int, value: ByteArray?
         ) {
             if (responseNeeded) server?.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, 0, null)
-            val msg = value?.toString(Charsets.UTF_8) ?: return
-            // "A|<start>": the main phone saved that ride (only then is it off the to-send list)
-            if (msg.startsWith("Y|")) { handler.post { syncRides() }; return } // Sync tapped on the main phone
-            if (msg.startsWith("A|")) { msg.substring(2).toLongOrNull()?.let { a -> handler.post { if (a > syncedUpTo) syncedUpTo = a } }; return }
-            if (characteristic.uuid == Protocol.STATE && msg.isNotEmpty()) handler.post { if (!AppStore.handle(msg)) BikeState.apply(msg) }
+            if (value == null || value.isEmpty() || characteristic.uuid != Protocol.STATE) return
+            handler.post { received(device, value) }
         }
 
         override fun onNotificationSent(device: BluetoothDevice, status: Int) {
@@ -234,9 +224,76 @@ class BikeLinkService : Service() {
         }
     }
 
+    /** Everything the main phone writes: the handshake, then sealed messages. */
+    private fun received(device: BluetoothDevice, value: ByteArray) {
+        val l = link
+        if (l != null && device == phone) {
+            // one packet that doesn't open means the two counters disagree: reconnecting starts afresh
+            val msg = l.open(value)?.toString(Charsets.UTF_8) ?: return run {
+                android.util.Log.w("BikeScreen", "a ${value.size}-byte packet didn't open: reconnecting")
+                server?.cancelConnection(device)
+            }
+            when {
+                msg.startsWith("Y|") -> syncRides() // Sync tapped on the main phone
+                // "A|<start>": the main phone saved that ride (only then is it off the to-send list)
+                msg.startsWith("A|") -> msg.substring(2).toLongOrNull()?.let { if (it > syncedUpTo) syncedUpTo = it }
+                msg.isNotEmpty() -> if (!AppStore.handle(msg)) BikeState.apply(msg)
+            }
+            return
+        }
+        if (phone != null) return // already linked to a phone; others wait
+        when {
+            value[0] == Link.HELLO && value.size == 17 -> {
+                asking = device
+                nm = value.copyOfRange(1, 17)
+                nb = Link.random16()
+                sendRaw(device, byteArrayOf(Link.REPLY) + nb + Link.proof(key, "bike", nm, nb))
+            }
+            value[0] == Link.PROOF && value.size == 17 && device == asking -> {
+                asking = null
+                if (!java.security.MessageDigest.isEqual(value.copyOfRange(1, 17), Link.proof(key, "main", nm, nb))) {
+                    android.util.Log.w("BikeScreen", "handshake: wrong key")
+                    server?.cancelConnection(device) // wrong key: not the phone that scanned this screen
+                    return
+                }
+                link = Link(key, nm, nb, isMain = false)
+                android.util.Log.i("BikeScreen", "handshake: phone verified")
+                linked(device)
+            }
+        }
+    }
+
+    /** Handshake packets go out unsealed, outside the queue (nothing else is sent before it's done). */
+    @Suppress("DEPRECATION")
+    private fun sendRaw(d: BluetoothDevice, bytes: ByteArray, attempt: Int = 0) {
+        val s = server ?: return
+        val ok = if (Build.VERSION.SDK_INT >= 33) {
+            s.notifyCharacteristicChanged(d, commandChar, false, bytes) == BluetoothStatusCodes.SUCCESS
+        } else {
+            commandChar.value = bytes
+            s.notifyCharacteristicChanged(d, commandChar, false)
+        }
+        if (!ok && attempt < 20) handler.postDelayed({ if (asking == d) sendRaw(d, bytes, attempt + 1) }, 100)
+    }
+
+    private fun linked(device: BluetoothDevice) {
+        phone = device
+        inFlight = false
+        stopAdvertising() // saves battery; starts again when the phone leaves
+        BikeState.connected = true
+        status("Connected")
+        BikeState.send?.invoke("APPS") // refresh the main phone's app list every connection
+        syncRides() // and hand over any rides it hasn't got
+        // start the private Wi-Fi and hand its details to the main phone (like a car unit)
+        startWifi()
+        pump()
+    }
+
     /** The main phone went away (out of range, Disconnect, Bluetooth off). */
     private fun lost() {
         phone = null
+        link = null
+        asking = null
         inFlight = false
         outbox.clear()
         rideBox.clear() // unsent rides go again next connection
@@ -270,16 +327,17 @@ class BikeLinkService : Service() {
     private fun pump() {
         val s = server ?: return
         val d = phone ?: return
+        val l = link ?: return
         if (inFlight) return
         val cmd = outbox.removeFirstOrNull() ?: rideBox.removeFirstOrNull() ?: return
-        val bytes = Protocol.fit(cmd, payload)
+        val bytes = l.seal(Protocol.fit(cmd, payload))
         inFlight = if (Build.VERSION.SDK_INT >= 33) {
             s.notifyCharacteristicChanged(d, commandChar, false, bytes) == BluetoothStatusCodes.SUCCESS
         } else {
             commandChar.value = bytes
             s.notifyCharacteristicChanged(d, commandChar, false)
         }
-        if (inFlight) handler.postDelayed(unstick, 1500) else pump()
+        if (inFlight) handler.postDelayed(unstick, 1500) else { l.undo(); pump() }
     }
 
     // ---- announcing ----

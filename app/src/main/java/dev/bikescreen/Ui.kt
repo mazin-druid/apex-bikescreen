@@ -464,23 +464,18 @@ class MainActivity : Activity() {
 
         val steps = listOf(
             // The two links everything else needs: Bluetooth (control) and the bike's Wi-Fi (apps, video).
-            Step("Bluetooth link to the bike", "Pair once from Home. If it keeps failing: Fix forgets the bike, then Connect and tap Pair on both phones.", {
+            Step("Bluetooth link to the bike", "Scan the code on the bike screen once. No Bluetooth pairing needed.", {
                 MainState.connectedId != null
             }, live = {
                 val saved = saved.all()
                 when {
                     MainState.connectedId != null -> "Connected"
-                    saved.isEmpty() -> "Not paired yet. Tap Fix, then pick your bike under Nearby."
+                    saved.isEmpty() -> "Not paired yet. Tap Fix and scan the code on the bike screen."
                     !MainState.running -> "The link is off. Turn it on from Home."
-                    MainState.connectingId != null -> "Connecting… tap Pair if Android asks, on both phones"
-                    else -> "Not connected. Tap Fix to forget and pair again."
+                    MainState.connectingId != null -> "Connecting…"
+                    else -> "Not connected. Keep the bike screen open nearby, or tap Fix to scan its code again."
                 }
-            }) {
-                // a broken Bluetooth bond is the usual cause: forget it (unpairs too), then pair fresh from Home
-                saved.all().keys.forEach { id -> MainState.forget?.invoke(id) }
-                Toast.makeText(this, "Forgot the bike. On Home, tap Connect, then Pair on both phones.", Toast.LENGTH_LONG).show()
-                mainTab = 0; showMain()
-            },
+            }) { scanBike() },
             Step("Bike Wi-Fi", "Apps and video travel over the bike phone's own Wi-Fi. To stay on it, turn off Auto-connect for your other saved Wi-Fi (home, office).", {
                 MainWifi.network != null
             }, live = {
@@ -497,6 +492,24 @@ class MainActivity : Activity() {
             },
             Step("Permissions", "Bluetooth, phone calls, notifications", { missing("main").isEmpty() }) {
                 continueAs("main")
+            },
+            // One-time pairing with this phone's own Wireless debugging: Apex's helper then switches on
+            // everything below by itself, apps run on a hidden display, and the screen can be truly off.
+            Step("Set up everything (once)", "Pair Apex with this phone's own Wireless debugging (any Wi-Fi works, home or the bike's). Apex then turns on notification access, Touch control, battery and dark mode itself, and the screen can be fully off while riding.", {
+                SelfAdb.isPaired(this)
+            }, live = {
+                when {
+                    SelfAdb.isPaired(this) -> "Done"
+                    Settings.Global.getInt(contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 0 ->
+                        "First turn on Developer options: tap Fix, then tap Build number 7 times."
+                    MainState.connectedId != null -> "Tap Fix, then tap the words Wireless debugging → Pair device with QR code, and point this phone at the bike screen."
+                    else -> "Tap Fix. In Wireless debugging tap Pair device with pairing code: Apex then asks for the 6 digits it shows."
+                }
+            }) {
+                if (Settings.Global.getInt(contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 0) {
+                    Toast.makeText(this, "Tap Build number 7 times, then come back", Toast.LENGTH_LONG).show()
+                    startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))
+                } else SelfAdb.startPairing(this)
             },
             Step(
                 "Notification access",
@@ -541,17 +554,6 @@ class MainActivity : Activity() {
             }, optional = SelfAdb.isPaired(this)) {
                 if (ProjectionHost.running && !MirrorService.running) ProjectionHost.heal()
                 else startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
-            },
-            // One-time pairing with this phone's own Wireless debugging: then apps run on a hidden
-            // display and this phone's screen can be truly off while riding. No Shizuku app.
-            Step("Screen fully off (advanced)", "Optional, saves the most battery: pair once with Wireless debugging (Developer options). Without it, Apex dims this phone instead.", {
-                SelfAdb.isPaired(this)
-            }, optional = true, live = {
-                if (SelfAdb.isPaired(this)) "Paired"
-                else "Tap Fix, then Pair device with pairing code, and type the code into Apex's notification."
-            }) {
-                SelfAdb.askForCode(this)
-                SelfAdb.openWirelessDebugging(this)
             },
             Step("Apps on the bike", "Shows your phone's apps on the bike screen.", {
                 ProjectionHost.running
@@ -813,7 +815,7 @@ class MainActivity : Activity() {
                 savedBox.addView(card().apply {
                     addView(text(22f, bold = true).apply { text = "Pair your bike" })
                     addView(text(15f, Palette.DIM, lines = 3).apply {
-                        text = "Open Apex on the bike phone and scan the code it shows. Or pick it under Nearby."
+                        text = "Open Apex on the bike phone and scan the code it shows. That's all: no Bluetooth pairing."
                         setPadding(0, dp(4), 0, 0)
                     })
                     addView(pill("Scan the bike's code", Palette.SIGN, 17f, Palette.INK) { scanBike() },
@@ -825,7 +827,7 @@ class MainActivity : Activity() {
                 val connecting = MainState.connectingId == id
                 val (label, tone) = when {
                     connected -> "Connected" to Palette.GREEN
-                    connecting -> "Connecting… if a code appears, check it matches on both phones and tap Pair" to Palette.AMBER
+                    connecting -> "Connecting…" to Palette.AMBER
                     id in paused -> "Disconnected" to Palette.DIM
                     !MainState.running -> "Link is off" to Palette.DIM
                     inRange(id) -> "In range" to Palette.AMBER
@@ -853,6 +855,7 @@ class MainActivity : Activity() {
                         } else {
                             pill("Connect", Palette.SIGN, 17f, Palette.INK) {
                                 when {
+                                    entry.key.isEmpty() -> scanBike() // saved before Apex had its own link
                                     !MainState.running -> continueAs("main").also { startLink() }
                                     !inRange(id) -> Toast.makeText(context, "${entry.name} isn't in range. Open Apex on it.", Toast.LENGTH_LONG).show()
                                     else -> MainState.connect?.invoke(id)
@@ -913,10 +916,10 @@ class MainActivity : Activity() {
                         addView(text(20f, bold = true).apply { text = s.name })
                         addView(text(14f, Palette.DIM).apply { text = signal })
                     }, LinearLayout.LayoutParams(0, -2, 1f))
+                    // its key is only in its QR, so connecting a new bike always starts with the camera
                     val busy = MainState.connectingId == s.id
-                    addView(pill(if (busy) "Connecting…" else "Connect", Palette.SIGN, 17f, Palette.INK) {
-                        if (!busy) MainState.connect?.invoke(s.id)
-                        refreshUi?.invoke()
+                    addView(pill(if (busy) "Connecting…" else "Scan its code", Palette.SIGN, 17f, Palette.INK) {
+                        if (!busy) scanBike()
                     }, LinearLayout.LayoutParams(-2, dp(52)))
                 }, wrap())
             }
@@ -957,16 +960,23 @@ class MainActivity : Activity() {
                 .setBarcodeFormats(com.google.mlkit.vision.barcode.common.Barcode.FORMAT_QR_CODE).build())
             .startScan()
             .addOnSuccessListener { code ->
-                val id = code.rawValue?.removePrefix("bikescreen:")
-                    ?.takeIf { code.rawValue!!.startsWith("bikescreen:") && it.matches(Regex("[0-9a-f]{${Protocol.ID_BYTES * 2}}")) }
-                if (id == null) {
-                    Toast.makeText(this, "That isn't a Apex code. Scan the one on the bike phone.", Toast.LENGTH_LONG).show()
+                // bikescreen:<screen id>:<link key>
+                val raw = code.rawValue.orEmpty()
+                val m = Regex("bikescreen:([0-9a-f]{${Protocol.ID_BYTES * 2}})(?::([0-9a-f]{32}))?").matchEntire(raw)
+                if (m == null) {
+                    Toast.makeText(this, "That isn't an Apex code. Scan the one on the bike phone.", Toast.LENGTH_LONG).show()
                     return@addOnSuccessListener
                 }
+                if (m.groupValues[2].isEmpty()) {
+                    Toast.makeText(this, "The bike phone has an older Apex. Update it there, then scan again.", Toast.LENGTH_LONG).show()
+                    return@addOnSuccessListener
+                }
+                val id = m.groupValues[1]
                 MainState.pairId = id
+                MainState.pairKey = m.groupValues[2]
                 if (!MainState.running) { continueAs("main"); startLink() }
-                else if (MainState.nearby.containsKey(id)) { MainState.pairId = null; MainState.connect?.invoke(id) }
-                Toast.makeText(this, "Found your bike. Connecting… accept the pairing prompt if one appears.", Toast.LENGTH_LONG).show()
+                else if (MainState.nearby.containsKey(id)) MainState.connect?.invoke(id)
+                Toast.makeText(this, "Found your bike. Connecting…", Toast.LENGTH_LONG).show()
                 refreshUi?.invoke()
             }
             .addOnFailureListener {
@@ -984,14 +994,10 @@ class MainActivity : Activity() {
     private fun confirmForget(id: String, name: String) {
         android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle("Forget $name?")
-            .setMessage("It will disconnect and won't reconnect. To use it again, pair it from Nearby.")
+            .setMessage("It will disconnect and won't reconnect. To use it again, scan its code.")
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Forget") { _, _ ->
-                val unpaired = MainState.forget?.invoke(id) ?: run { saved.remove(id); false }
-                if (!unpaired) {
-                    Toast.makeText(this, "Also tap $name → Unpair in Bluetooth settings", Toast.LENGTH_LONG).show()
-                    startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
-                }
+                MainState.forget?.invoke(id) ?: saved.remove(id)
                 refreshUi?.invoke()
             }
             .show()

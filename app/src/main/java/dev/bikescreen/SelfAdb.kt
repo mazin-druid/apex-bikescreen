@@ -167,8 +167,13 @@ object SelfAdb {
         wirelessDebugging(ctx)
         val port = discover(ctx, AdbMdns.SERVICE_TYPE_TLS_PAIRING, 10_000)
         if (port < 0) return "Keep the \"Pair with code\" box open while you type the code"
+        return pairAt(ctx, port, code.trim())
+    }
+
+    private fun pairAt(ctx: Context, port: Int, code: String): String? {
+        runCatching { HiddenApiBypass.addHiddenApiExemptions("L") } // pairing uses the platform's Conscrypt
         return runCatching {
-            Manager.get(ctx).pair("127.0.0.1", port, code.trim())
+            Manager.get(ctx).pair("127.0.0.1", port, code)
             prefs(ctx).edit().putBoolean(PAIRED, true).apply()
             null
         }.getOrElse { Log.w(TAG, "pairing failed", it); "Wrong code, or it expired. Try again." }
@@ -180,7 +185,58 @@ object SelfAdb {
     private const val NOTE_ID = 7
     const val KEY_CODE = "code"
 
-    fun askForCode(ctx: Context, message: String = "Open Wireless debugging → Pair device with pairing code, then type the code here") {
+    @Volatile private var watching = false
+
+    /**
+     * Setup's Fix. Linked to the bike: the bike shows a Wireless-debugging QR (a one-time name and
+     * password made here); the rider points this phone at it from "Pair device with QR code", and as
+     * soon as that pairing service appears Apex pairs with the password. Nothing to type.
+     * Not linked: the 6-digit code instead, asked for only once the code box is open.
+     * (The pairing service only exists while one of those two boxes is open.)
+     */
+    fun startPairing(ctx: Context) {
+        val app = ctx.applicationContext
+        val password = if (MainState.connectedId != null) Link.hex(Link.random16()).take(16) else null
+        if (password != null) {
+            MainState.publish("Q|apex-${Link.hex(Link.random16()).take(8)}|$password")
+            MainWifi.hold(true) // back on your normal Wi-Fi until paired (the Bluetooth link stays)
+            askForCode(app, "Tap the words Wireless debugging, then Pair device with QR code, and point this phone at the bike screen. (Apex uses your normal Wi-Fi for this, then rejoins the bike's.)", box = false)
+        } else {
+            askForCode(app, "Tap the words Wireless debugging, then Pair device with pairing code. Apex asks for the 6 digits as soon as they show.", box = false)
+        }
+        openWirelessDebugging(ctx)
+        if (watching) return
+        watching = true
+        Thread {
+            val end = android.os.SystemClock.elapsedRealtime() + 5 * 60_000
+            while (!isPaired(app) && android.os.SystemClock.elapsedRealtime() < end) {
+                val port = discover(app, AdbMdns.SERVICE_TYPE_TLS_PAIRING, 10_000)
+                if (port > 0) {
+                    // QR scanned: pair now. Otherwise (or if the code box was used instead) ask for the code.
+                    val err = password?.let { pairAt(app, port, it) }
+                    if (password != null && err == null) paired(app)
+                    else askForCode(app, if (password == null) "Type the 6-digit code you see on screen."
+                        else "If a 6-digit code is on screen, type it here. Otherwise tap Fix in Apex and scan the bike again.")
+                    break
+                }
+                Thread.sleep(1000)
+            }
+            watching = false
+            if (password != null) android.os.Handler(android.os.Looper.getMainLooper()).post { MainWifi.hold(false) }
+        }.start()
+    }
+
+    /** Pairing worked: the bike's QR goes away and the helper starts (it switches the rest of Setup on). */
+    fun paired(app: Context) {
+        done(app, "Done. Apex is switching everything else on.")
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            MainState.publish("q")
+            MainWifi.hold(false) // back onto the bike Wi-Fi
+            ProjectionHost.start(app)
+        }
+    }
+
+    fun askForCode(ctx: Context, message: String = "Open Wireless debugging → Pair device with pairing code, then type the code here", box: Boolean = true) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Pairing", NotificationManager.IMPORTANCE_HIGH))
         val reply = PendingIntent.getBroadcast(ctx, 0, Intent(ctx, PairReceiver::class.java),
@@ -192,7 +248,7 @@ object SelfAdb {
             .setContentTitle("Pair Apex with this phone")
             .setContentText(message)
             .setStyle(android.app.Notification.BigTextStyle().bigText(message))
-            .addAction(action)
+            .apply { if (box) addAction(action) }
             .setOnlyAlertOnce(false)
             .build())
     }
@@ -274,8 +330,7 @@ class PairReceiver : BroadcastReceiver() {
         Thread {
             val err = SelfAdb.pair(app, code)
             if (err == null) {
-                SelfAdb.done(app, "Paired. The phone screen can now go off while riding.")
-                android.os.Handler(android.os.Looper.getMainLooper()).post { ProjectionHost.start(app) }
+                SelfAdb.paired(app)
             } else {
                 SelfAdb.askForCode(app, err)
             }

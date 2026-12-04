@@ -53,7 +53,12 @@ class MainLinkService : Service() {
     private var gatt: BluetoothGatt? = null
     private var gattId: String? = null
     private var stateChar: BluetoothGattCharacteristic? = null
-    private var payload = 20 // max bytes per write, grows after MTU exchange
+    private var payload = 20 - Link.TAG // max message bytes per write (a sealed packet adds a tag); grows after MTU exchange
+    /** Apex's own link (see Link): the bike's key from its QR, this connection's session, and the handshake packet waiting to go. */
+    private var bikeKey: String? = null
+    private var link: Link? = null
+    private var nm = ByteArray(0)
+    private var handshake: ByteArray? = null
     private val queue = LinkedHashSet<Char>() // message types waiting to be sent
     private var writing = false // Android allows one GATT operation at a time
     private var retries = 0
@@ -93,7 +98,7 @@ class MainLinkService : Service() {
         MainState.onChange = { key -> queue.add(key); pump() }
         MainState.connect = { id ->
             saved.pause(id, false)
-            MainState.nearby[id]?.let { connect(it) }
+            MainState.nearby[id]?.let { connect(it, MainState.pairKey.takeIf { MainState.pairId == id }) }
         }
         MainState.disconnect = { id ->
             saved.pause(id, true)
@@ -217,61 +222,62 @@ class MainLinkService : Service() {
         MainState.nearby[s.id] = s
         // redraw only when something visible changed, not on every radio packet
         if (before == null || before.name != s.name || s.seenAt - before.seenAt > 2000) MainState.changed()
-        if (gatt == null && s.id == MainState.pairId) { MainState.pairId = null; saved.pause(s.id, false); connect(s) }
+        if (gatt == null && s.id == MainState.pairId) { MainState.pairId = null; saved.pause(s.id, false); connect(s, MainState.pairKey) }
         if (gatt == null && s.id in saved.all() && s.id !in saved.paused()) connect(s)
     }
 
     // ---- connecting ----
 
-    private fun connect(s: Screen) {
+    /** [scanned]: the key from the bike's QR; otherwise the one saved when it was first scanned. */
+    private fun connect(s: Screen, scanned: String? = null) {
         if (gatt != null) return
+        bikeKey = scanned ?: saved.all()[s.id]?.key?.takeIf { it.isNotEmpty() } ?: return status("Scan the code on ${s.name} to connect")
         gattId = s.id
         MainState.connectingId = s.id
         status("Connecting to ${s.name}…")
         val g = s.device.connectGatt(this, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
         gatt = g
         updateScan()
-        // never sit on "Connecting…": 30 s is enough for the pairing prompt
-        handler.postDelayed({ if (gatt === g && MainState.connectedId == null) drop("Couldn't connect. Try again.") }, 30_000)
+        // never sit on "Connecting…"
+        handler.postDelayed({ if (gatt === g && MainState.connectedId == null) drop("Couldn't connect. Try again.") }, 20_000)
     }
 
     /** Close the connection. Paired screens are picked up again automatically unless paused. */
     private fun drop(why: String) {
         ProjectionHost.screen(true) // bike gone: give the rider their phone screen back
         val g = gatt ?: return
+        android.util.Log.i("BikeScreen", "link dropped: $why")
         g.disconnect()
         g.close()
         gatt = null
         gattId = null
         stateChar = null
+        link = null
+        handshake = null
         writing = false
         retries = 0
         MainState.bulk.clear()
-        payload = 20
-        MainState.payload = 20
+        payload = 20 - Link.TAG
+        MainState.payload = payload
         MainState.connectedId = null
         MainState.connectingId = null
         status(why)
         updateScan()
     }
 
-    private fun forget(id: String): Boolean {
+    /** Its key goes with it: using that bike again means scanning its code again. */
+    private fun forget(id: String) {
         if (gattId == id) drop("Forgot screen")
-        val address = saved.all()[id]?.address ?: MainState.nearby[id]?.device?.address
         saved.remove(id)
         saved.pause(id, false)
         MainState.changed()
-        // Android hides "unpair" from apps; this works on most phones, otherwise the UI sends you to settings.
-        return address != null && runCatching {
-            val d = bt.adapter.getRemoteDevice(address)
-            d.javaClass.getMethod("removeBond").invoke(d) as Boolean
-        }.getOrDefault(false)
     }
 
     private fun linked(g: BluetoothGatt) {
         val id = gattId ?: return
         val name = MainState.nearby[id]?.name ?: saved.all()[id]?.name ?: "Bike screen"
-        saved.put(id, name, g.device.address)
+        saved.put(id, name, g.device.address, bikeKey ?: return)
+        if (MainState.pairId == id) MainState.pairId = null
         MainState.connectingId = null
         MainState.connectedId = id
         lastBikeSeen = SystemClock.elapsedRealtime()
@@ -297,7 +303,7 @@ class MainLinkService : Service() {
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
             handler.post {
-                if (status == BluetoothGatt.GATT_SUCCESS) { payload = mtu - 3; MainState.payload = payload }
+                if (status == BluetoothGatt.GATT_SUCCESS) { payload = mtu - 3 - Link.TAG; MainState.payload = payload }
                 g.discoverServices()
             }
         }
@@ -310,10 +316,14 @@ class MainLinkService : Service() {
             handler.post {
                 if (g !== gatt) return@post
                 when {
-                    status == BluetoothGatt.GATT_SUCCESS -> { retries = 0; writing = false; linked(g) }
-                    // first time: both phones are showing the pairing code; retry once confirmed
-                    retries++ < 6 -> handler.postDelayed({ if (gatt === g) subscribe(g) }, 3000)
-                    else -> drop("Pairing didn't finish. Try again.")
+                    status == BluetoothGatt.GATT_SUCCESS -> { // subscribed: start the handshake (see Link)
+                        retries = 0; writing = false
+                        nm = Link.random16()
+                        handshake = byteArrayOf(Link.HELLO) + nm
+                        pump()
+                    }
+                    retries++ < 3 -> handler.postDelayed({ if (gatt === g) subscribe(g) }, 1000)
+                    else -> drop("Couldn't connect. Try again.")
                 }
             }
         }
@@ -322,27 +332,49 @@ class MainLinkService : Service() {
             handler.post { handler.removeCallbacks(unstick); writing = false; pump() }
         }
 
-        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) =
-            command(value)
+        override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) {
+            val v = value.copyOf()
+            handler.post { if (g === gatt) received(g, v) }
+        }
 
         @Deprecated("Android 12 and older")
         @Suppress("DEPRECATION")
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
-            if (Build.VERSION.SDK_INT < 33) command(c.value)
+            if (Build.VERSION.SDK_INT >= 33) return
+            val v = c.value.copyOf()
+            handler.post { if (g === gatt) received(g, v) }
         }
     }
 
-    private fun command(value: ByteArray) {
-        val cmd = value.toString(Charsets.UTF_8)
-        handler.post { lastBikeSeen = SystemClock.elapsedRealtime() } // anything from the bike proves it's alive
+    /** Everything the bike sends: its handshake reply, then sealed messages. */
+    private fun received(g: BluetoothGatt, value: ByteArray) {
+        val l = link
+        if (l == null) {
+            val k = bikeKey ?: return
+            if (value.size != 33 || value[0] != Link.REPLY) return
+            val nb = value.copyOfRange(1, 17)
+            if (!java.security.MessageDigest.isEqual(value.copyOfRange(17, 33), Link.proof(Link.unhex(k), "bike", nm, nb))) {
+                // the bike's key changed (its app was reinstalled or its data cleared): its new QR is needed
+                gattId?.let { saved.pause(it, true) }
+                return drop("That bike screen has a new code. Scan it again.")
+            }
+            link = Link(Link.unhex(k), nm, nb, isMain = true)
+            handshake = byteArrayOf(Link.PROOF) + Link.proof(Link.unhex(k), "main", nm, nb)
+            linked(g) // the proof goes out first: pump sends the handshake packet before anything sealed
+            return
+        }
+        // one packet that doesn't open means the counters disagree: reconnecting starts afresh
+        val cmd = l.open(value)?.toString(Charsets.UTF_8)
+            ?: return drop("Reconnecting… (a ${value.size}-byte packet didn't open)")
+        lastBikeSeen = SystemClock.elapsedRealtime() // anything from the bike proves it's alive
         if (cmd == "PING") return
         if (cmd.startsWith("R|")) { rideSlice(cmd); return }
         if (cmd.startsWith("H|")) {
             val p = cmd.split('|')
-            if (p.size >= 3) handler.post { MainWifi.join(this, p[1], p[2]) { handler.post { ProjectionHost.advertise() } } }
+            if (p.size >= 3) MainWifi.join(this, p[1], p[2]) { handler.post { ProjectionHost.advertise() } }
             return
         }
-        if (cmd in Protocol.COMMANDS || AppMessages.parseOpen(cmd) != null) handler.post { Commands.run(this, cmd) }
+        if (cmd in Protocol.COMMANDS || AppMessages.parseOpen(cmd) != null) Commands.run(this, cmd)
     }
 
     private val rides = IconChunks.Assembler()
@@ -362,7 +394,7 @@ class MainLinkService : Service() {
         }.start()
     }
 
-    /** Ask for button presses. The link is encrypted, so the first time this triggers pairing. */
+    /** Ask for button presses; the handshake starts once the bike has the subscription. */
     @Suppress("DEPRECATION")
     private fun subscribe(g: BluetoothGatt) {
         val service = g.getService(Protocol.SERVICE) ?: return drop("Not a bike screen")
@@ -384,7 +416,13 @@ class MainLinkService : Service() {
     private fun pump() {
         val g = gatt ?: return
         val c = stateChar ?: return
-        if (writing || MainState.connectedId == null) return
+        if (writing) return
+        handshake?.let { hs -> // unsealed, and before anything else
+            if (write(g, c, hs)) handshake = null else handler.postDelayed({ pump() }, 100)
+            return
+        }
+        val l = link ?: return
+        if (MainState.connectedId == null) return
         // live updates (music, calls, turns) always go before bulk app-list traffic
         val key = queue.firstOrNull()
         val msg: String
@@ -394,7 +432,15 @@ class MainLinkService : Service() {
         } else {
             msg = MainState.bulk.removeFirstOrNull() ?: return
         }
-        val bytes = Protocol.fit(msg, payload)
+        if (!write(g, c, l.seal(Protocol.fit(msg, payload)))) { // radio busy: put it back and retry shortly
+            l.undo()
+            if (key != null) queue.add(key) else MainState.bulk.addFirst(msg)
+            handler.postDelayed({ pump() }, 100)
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun write(g: BluetoothGatt, c: BluetoothGattCharacteristic, bytes: ByteArray): Boolean {
         val type = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
         writing = if (Build.VERSION.SDK_INT >= 33) {
             g.writeCharacteristic(c, bytes, type) == BluetoothStatusCodes.SUCCESS
@@ -403,12 +449,8 @@ class MainLinkService : Service() {
             c.value = bytes
             g.writeCharacteristic(c)
         }
-        if (writing) {
-            handler.postDelayed(unstick, 3000)
-        } else { // radio busy: put it back and retry shortly
-            if (key != null) queue.add(key) else MainState.bulk.addFirst(msg)
-            handler.postDelayed({ pump() }, 100)
-        }
+        if (writing) handler.postDelayed(unstick, 3000)
+        return writing
     }
 
     // ---- phone events ----

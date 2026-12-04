@@ -155,6 +155,15 @@ object MainWifi {
         callback = null
     }
 
+    /**
+     * Step off the bike Wi-Fi for a while and back on (keeps its password). Wireless debugging only
+     * pairs on a Wi-Fi the phone joined itself, not one an app asked for, so Setup's pairing needs this.
+     */
+    fun hold(off: Boolean) {
+        if (off) { want = false; main.removeCallbacks(rejoin); unregister(); network = null }
+        else if (!want && creds != null) { want = true; retry() }
+    }
+
     fun leave(ctx: Context) {
         want = false
         main.removeCallbacks(rejoin)

@@ -66,20 +66,21 @@ data class Screen(val id: String, val name: String, val device: BluetoothDevice,
 
 /** Bike screens the main phone has paired with, kept across restarts. */
 class Saved(ctx: Context) {
-    data class Entry(val name: String, val address: String)
+    /** key: the bike's link key from its QR (hex); empty for screens saved before Apex had its own link. */
+    data class Entry(val name: String, val address: String, val key: String = "")
 
     private val prefs = ctx.getSharedPreferences("bikescreen", Context.MODE_PRIVATE)
 
     fun all(): Map<String, Entry> = prefs.getStringSet("saved", emptySet())!!.mapNotNull {
         val p = it.split('|')
-        if (p.size == 3) p[0] to Entry(p[1], p[2]) else null
+        if (p.size >= 3) p[0] to Entry(p[1], p[2], p.getOrElse(3) { "" }) else null
     }.toMap()
 
-    fun put(id: String, name: String, address: String) = write(all() + (id to Entry(name.replace('|', '/'), address)))
+    fun put(id: String, name: String, address: String, key: String) = write(all() + (id to Entry(name.replace('|', '/'), address, key)))
     fun remove(id: String) = write(all() - id)
 
     private fun write(m: Map<String, Entry>) =
-        prefs.edit().putStringSet("saved", m.map { "${it.key}|${it.value.name}|${it.value.address}" }.toSet()).apply()
+        prefs.edit().putStringSet("saved", m.map { "${it.key}|${it.value.name}|${it.value.address}|${it.value.key}" }.toSet()).apply()
 
     /** Screens you tapped Disconnect on: stay paired, but don't auto-reconnect. */
     fun paused(): Set<String> = prefs.getStringSet("paused", emptySet())!!
@@ -103,12 +104,13 @@ object MainState {
     var connectingId: String? = null
     /** Screen id scanned from the bike's QR: connect to it as soon as it's heard. */
     var pairId: String? = null
+    var pairKey: String? = null // and its link key
     var uiVisible = false
 
     // set by MainLinkService while it runs
     var connect: ((String) -> Unit)? = null
     var disconnect: ((String) -> Unit)? = null
-    var forget: ((String) -> Boolean)? = null
+    var forget: ((String) -> Unit)? = null
     var refreshScan: (() -> Unit)? = null
 
     val listeners = mutableSetOf<() -> Unit>()
@@ -135,6 +137,8 @@ object BikeState {
     var speed: Int? = null // km/h from the main phone's GPS
     var lean: Int? = null // measured lean in degrees (left negative); null = animate from the turns
     var phoneDark = false // the main phone's own screen is blacked out for riding
+    /** A Wireless-debugging pairing QR for the main phone to scan (Setup on the main phone), or null. */
+    var adbQr: String? = null
     /** The bike's private Wi-Fi: null = not started, "" = up, otherwise what's wrong (shown on the bike). */
     var wifiProblem: String? = null
     var restartWifi: (() -> Unit)? = null
@@ -162,6 +166,8 @@ object BikeState {
             "P" -> phoneDark = p.getOrNull(1) == "0"
             "W" -> projection = p.takeIf { it.size >= 4 }?.let { ProjectionInfo(it[1].split(',').filter { h -> h.isNotBlank() }, it[2].toIntOrNull() ?: return@let null, it[3]) }
             "w" -> projection = null
+            "Q" -> adbQr = p.takeIf { it.size >= 3 }?.let { "WIFI:T:ADB;S:${it[1]};P:${it[2]};;" }
+            "q" -> adbQr = null
         }
         changed()
     }

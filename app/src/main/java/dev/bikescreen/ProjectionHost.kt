@@ -83,6 +83,7 @@ object ProjectionHost {
     fun heal() {
         if (helper == null) return
         val touchDown = TouchService.instance == null
+        android.util.Log.i("BikeScreen", "heal, touch control ${if (touchDown) "restarting" else "up"}")
         io.execute { SelfAdb.control(secret, if (touchDown) "HEAL touch" else "HEAL") }
     }
 

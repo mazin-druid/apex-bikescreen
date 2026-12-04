@@ -95,12 +95,13 @@ class BikeActivity : Activity() {
         }.start()
     }
 
-    /** Pairing QR ("bikescreen:<screen id>"), black on white so any camera reads it in sunlight. */
-    private val pairQr: android.graphics.Bitmap? by lazy {
-        val id = screenIdHex(this)
+    /** Pairing QR ("bikescreen:<screen id>:<link key>"), black on white so any camera reads it in sunlight. */
+    private val pairQr: android.graphics.Bitmap? by lazy { qrBitmap("bikescreen:${screenIdHex(this)}:${linkKeyHex(this)}") }
+
+    private fun qrBitmap(text: String): android.graphics.Bitmap? =
         runCatching {
             val m = com.google.zxing.qrcode.QRCodeWriter()
-                .encode("bikescreen:$id", com.google.zxing.BarcodeFormat.QR_CODE, 0, 0)
+                .encode(text, com.google.zxing.BarcodeFormat.QR_CODE, 0, 0)
             val q = 2 // quiet zone, in modules
             val n = m.width + 2 * q
             android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888).apply {
@@ -109,7 +110,11 @@ class BikeActivity : Activity() {
                     if (m[x, y]) setPixel(x + q, y + q, android.graphics.Color.BLACK)
             }.let { android.graphics.Bitmap.createScaledBitmap(it, n * 10, n * 10, false) } // crisp, not blurred
         }.getOrNull()
-    }
+
+    /** Over everything while the main phone's Setup wants to scan its Wireless-debugging QR. */
+    private lateinit var setupQr: LinearLayout
+    private lateinit var setupQrImage: ImageView
+    private var setupQrText: String? = null
     private lateinit var viewToggle: TextView
     private lateinit var chipArrow: Icon
     private lateinit var chipText: TextView
@@ -485,6 +490,32 @@ class BikeActivity : Activity() {
                 val m = dp(10); setMargins(m, m, m, m)
             })
             addView(launcher, FrameLayout.LayoutParams(-1, -1))              // app deck
+            setupQr = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setBackgroundColor(Palette.BG)
+                isClickable = true // nothing underneath reacts while it's up
+                setupQrImage = ImageView(context)
+                addView(setupQrImage, LinearLayout.LayoutParams(dp(260), dp(260)))
+                addView(TextView(context).apply {
+                    text = "Set up your phone"
+                    textSize = 26f; setTextColor(Palette.TEXT); gravity = Gravity.CENTER
+                    setPadding(0, dp(20), 0, dp(8))
+                })
+                addView(TextView(context).apply {
+                    text = "On your phone: Wireless debugging → Pair device with QR code, then point it here."
+                    textSize = 17f; setTextColor(Palette.DIM); gravity = Gravity.CENTER
+                    setPadding(dp(24), 0, dp(24), dp(20))
+                })
+                addView(TextView(context).apply {
+                    text = "Not now"
+                    textSize = 17f; setTextColor(Palette.DIM); gravity = Gravity.CENTER
+                    setPadding(dp(24), dp(12), dp(24), dp(12))
+                    setOnClickListener { BikeState.adbQr = null; BikeState.changed() }
+                })
+                visibility = View.GONE
+            }
+            addView(setupQr, FrameLayout.LayoutParams(-1, -1))
         }
         setContentView(root)
     }
@@ -1776,6 +1807,12 @@ class BikeActivity : Activity() {
 
     private fun render() {
         val s = BikeState
+        val adbQr = s.adbQr.takeIf { s.connected }
+        if (adbQr != setupQrText) {
+            setupQrText = adbQr
+            setupQrImage.setImageBitmap(adbQr?.let { qrBitmap(it) })
+        }
+        setupQr.visibility = if (adbQr != null) View.VISIBLE else View.GONE
         val projecting = openPkg != null && s.projection != null
         val live = projecting && screen.streaming
 
@@ -1845,7 +1882,7 @@ class BikeActivity : Activity() {
             navDist.text = "Pair with your phone"
             // this phone not ready (Wi-Fi/Location off, battery limited)? say so first: pairing would fail anyway
             val notReady = SelfCheck.setup(this).firstOrNull { !it.ok }
-            navInstruction.text = notReady?.let { "${it.detail}\nTap here to check everything." } ?: "Open Apex on your phone and scan this code.\nWhen it asks to pair, pull down here and tap Pair."
+            navInstruction.text = notReady?.let { "${it.detail}\nTap here to check everything." } ?: "Open Apex on your phone and scan this code."
             navCard.setOnClickListener(if (notReady != null) View.OnClickListener { showSelfCheck() } else null)
             navCard.isClickable = notReady != null
             pairQr?.let { navImage.setImageBitmap(it); navImage.visibility = View.VISIBLE }

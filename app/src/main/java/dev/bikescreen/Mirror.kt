@@ -269,8 +269,20 @@ class TouchService : AccessibilityService() {
     private val points = ArrayList<PointF>()
     private var downAt = 0L
 
-    override fun onServiceConnected() { instance = this; MainState.changed() }
-    override fun onDestroy() { instance = null; super.onDestroy() }
+    override fun onServiceConnected() {
+        android.util.Log.i("BikeScreen", "touch control connected ${hashCode()}")
+        instance = this; MainState.changed()
+    }
+    override fun onUnbind(intent: android.content.Intent?): Boolean {
+        android.util.Log.i("BikeScreen", "touch control unbound ${hashCode()}")
+        return super.onUnbind(intent)
+    }
+    // a restart (Setup's helper switches it off and on) connects the new copy before the old one is gone
+    override fun onDestroy() {
+        android.util.Log.i("BikeScreen", "touch control destroyed ${hashCode()}")
+        if (instance === this) instance = null
+        super.onDestroy()
+    }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {}
 
