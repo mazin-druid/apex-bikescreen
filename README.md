@@ -15,6 +15,14 @@ Free, open source (GPL-3.0), no account, no subscription, no ads.
 - Light by day, dark at night; the phones talk over their own Bluetooth and Wi-Fi link (no internet,
   no SIM needed on the bike phone).
 
+## Screenshots
+Ride data in these is a demo.
+
+![The bike screen: turns, live map, music and quick controls](docs/screenshots/bike_screen.png)
+![Ride report: personal bests, route, speed and height, fuel, lean](docs/screenshots/ride_report.png)
+![Commute stats: weekly totals, fuel, same trip as usual](docs/screenshots/commute_stats.png)
+![Setup: pick a role on each phone and scan one QR code](docs/screenshots/setup.png)
+
 ## Install
 1. Download `Apex-v….apk` from [Releases](../../releases) on **both** phones (Android 12 or newer).
 2. Open it and install. If Android asks, allow installing from your browser or file manager.
@@ -33,6 +41,10 @@ Updates: install the newer APK over the old one; your rides and settings stay.
    control, battery). Each row opens the right Settings screen.
 4. For the live map on the bike: **Setup → Apps on the bike → Fix**, then **Share screen** at the
    start of each ride.
+
+**Map stuck on "Connecting"?** A VPN on the main phone (Proton VPN and others) can block the link
+between the phones. Turn on the VPN's "Allow LAN connections" or exclude Apex from it, or turn the
+VPN off while riding.
 
 ## What it asks for, and why
 | Permission | Why |
