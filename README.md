@@ -1,43 +1,52 @@
-# BikeScreen
+# Apex (BikeScreen)
 
-Turn a spare Android phone into a motorcycle dash screen, controlled by the phone in your pocket.
-Free, open source (GPL-3.0), no account, no subscription.
+Turn a spare Android phone into a motorcycle dash screen, run by the phone in your pocket.
+Free, open source (GPL-3.0), no account, no subscription, no ads.
 
-## What v0.1 does
-| On the bike screen | Comes from the main phone |
+## What it does
+- **Turn-by-turn on the bike screen** from Google Maps on your phone: big arrow, distance, street.
+- **The live Google Maps map** (and your other apps) on the bike screen, with touch.
+- **Music and calls:** song, play/pause/skip, volume, answer or decline.
+- **Ride reports:** route map, speed and height chart, stops and time in traffic, "same trip as
+  usual", fuel and cost, lean angle and corners, fastest km, 0–60, personal bests, weekly and
+  monthly totals.
+- **Just this phone:** one phone on the handlebar? Start ride opens Google Maps with a small
+  speed / lean / time bubble, and the ride is still recorded.
+- Light by day, dark at night; the phones talk over their own Bluetooth and Wi-Fi link (no internet,
+  no SIM needed on the bike phone).
+
+## Install
+1. Download `Apex-v….apk` from [Releases](../../releases) on **both** phones (Android 12 or newer).
+2. Open it and install. If Android asks, allow installing from your browser or file manager.
+3. **"App blocked" / "Unsafe app" by Google Play Protect?** Apex needs Accessibility (to touch the
+   map from the bike screen) and notification access (for Maps turns and music). Google blocks
+   sideloaded apps that ask for these, especially in India. To install:
+   *Play Store → your profile picture → Play Protect → ⚙ → turn off "Scan apps with Play Protect"*,
+   install Apex, then turn it back on.
+
+Updates: install the newer APK over the old one; your rides and settings stay.
+
+## Set up
+1. Open Apex on the spare phone, choose **Bike screen**. It shows a QR code.
+2. Open Apex on your phone, choose **Main phone**, and scan that code. That's the whole pairing.
+3. On the main phone, the **Setup** tab lists what's still needed (notification access, Touch
+   control, battery). Each row opens the right Settings screen.
+4. For the live map on the bike: **Setup → Apps on the bike → Fix**, then **Share screen** at the
+   start of each ride.
+
+## What it asks for, and why
+| Permission | Why |
 |---|---|
-| Turn instruction + distance | Google Maps navigation notification |
-| Song title / artist, ⏮ ⏯ ⏭ | Any music app (Spotify, YouTube Music, ReVanced…) |
-| Volume 🔉 🔊 | Media volume (call volume during a call) |
-| Incoming call: Answer / Decline, Hang up | Phone call |
-| Battery of both phones | — |
+| Notification access | Read Google Maps' turn and your music app's song |
+| Accessibility ("Touch control") | Your taps on the bike screen reach the main phone |
+| Screen sharing | Show the main phone's map on the bike screen |
+| Location, Bluetooth, Nearby Wi-Fi | Find and connect to the bike phone; record the ride |
 
-The phones talk over **Bluetooth Low Energy** (lowest battery use). The bike screen needs no SIM and no internet.
-
-## Requirements
-- Two Android phones, **Android 12 or newer**
-- Google Maps on the main phone for directions
-
-## Setup
-1. Install the APK (from Releases) on **both** phones.
-2. **Main phone:** open BikeScreen → *Main phone* → allow permissions → *Notification access* → turn BikeScreen on.
-   - Switch greyed out? *Settings → Apps → BikeScreen → ⋮ → Allow restricted settings*, then try again.
-   - Tap *Battery: don't restrict* (OxygenOS/MIUI kill background apps otherwise).
-   - Tap *Start / stop link*.
-3. **Bike phone:** open BikeScreen → *Bike screen* → allow permissions.
-4. First connection: both phones show a **Bluetooth pairing prompt** — accept on both. After that it reconnects automatically.
-
-To leave the bike screen: **long-press ⚙**.
+Nothing leaves your phones except the weather on a ride report (from Open-Meteo, with your position
+rounded to about 1 km).
 
 ## Build it yourself
-Open the folder in Android Studio, or run `./gradlew assembleDebug`. APK: `app/build/outputs/apk/debug/`.
-No third-party libraries.
-
-## Roadmap
-- Access levels: plain app → Shizuku → root (auto-detected)
-- Offline Google Maps on the bike phone with a control overlay
-- Mirror / projection mode, Android Auto receiver
-- Wake with bike power, OBD, tyre pressure, dashcam, crash detection
+`./gradlew assembleDebug` → `app/build/outputs/apk/debug/`. Only library: ZXing core (QR codes).
 
 ## License
-GPL-3.0 — see [LICENSE](LICENSE).
+GPL-3.0, see [LICENSE](LICENSE).
