@@ -317,9 +317,9 @@ class BikeActivity : Activity() {
         super.onCreate(savedInstanceState)
         PowerMode.load(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        window.statusBarColor = Palette.BG
+        Palette.use(this, forceDark = true) // a riding display: always dark, whatever the phone's theme
+        applyPalette()
         preferFastestRefresh()
-        window.navigationBarColor = Palette.BG
         AppStore.init(this)
         turnsMode = true // Vibe (animated road) removed: Turns is the clearer glance while riding
         // Turns | Map on the main panel, like a car unit: the live map sits beside music and apps
@@ -376,9 +376,21 @@ class BikeActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        checkGate()
+    }
+
+    /** Back from the quick-settings shade (Bluetooth, Wi-Fi or Location switched off there). */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) checkGate()
+    }
+
+    private fun checkGate() {
         // the bike screen can't host its Wi-Fi or reach the phone without these: ask straight away
         askNeeds(gateOnce, listOf(
             permissionsNeed("bike", "Bluetooth to reach your phone, Wi-Fi to host the bike network, location for the ride's route."),
+            bluetoothNeed("The bike screen talks to your phone over Bluetooth."),
+            wifiNeed("The bike screen hosts a small private Wi-Fi for your phone (no internet needed)."),
             locationNeed("The bike Wi-Fi only starts with Location on, and your ride's route needs it."),
             batteryNeed()))
     }
@@ -411,7 +423,7 @@ class BikeActivity : Activity() {
     }
 
     private fun confirmChangeRole() {
-        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        android.app.AlertDialog.Builder(this, dialogTheme)
             .setTitle("Leave bike screen?")
             .setMessage("Apex stops here and asks which phone this is, so you can use it as your main phone instead.")
             .setNegativeButton("Stay", null)

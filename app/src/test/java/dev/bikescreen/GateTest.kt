@@ -15,9 +15,10 @@ class GateTest {
         assertNull(Gate.next(listOf(a, b)))
     }
 
-    @Test fun asksOncePerReturn() {
+    @Test fun eachNeedAskedOncePerReturn() {
         val o = Gate.Once()
-        assertTrue(o.take()); assertFalse(o.take())
-        o.reset(); assertTrue(o.take())
+        assertTrue(o.take("Bluetooth")); assertFalse(o.take("Bluetooth")) // Later: not again this visit
+        assertTrue(o.take("Location")) // Bluetooth was fixed: straight on to the next one
+        o.reset(); assertTrue(o.take("Bluetooth"))
     }
 }

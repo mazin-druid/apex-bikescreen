@@ -41,21 +41,66 @@ import android.widget.Toast
 // ---------- look & feel ----------
 
 internal object Palette {
-    // Quiet instrument: true black (OLED pixels off = battery), machined surfaces with a hairline
-    // edge, soft white type, and one road-marking yellow as the only loud thing.
-    const val BG = 0xFF000000.toInt()     // true black
-    const val CARD = 0xFF1C1C1E.toInt()   // surface
-    const val RAISED = 0xFF2C2C2E.toInt() // buttons, pressed
-    const val TEXT = 0xFFF5F5F7.toInt()
-    const val DIM = 0xFF98989D.toInt()
-    const val SIGN = 0xFFFFB020.toInt()   // Apex amber: dashboard light at night, the one accent
-    const val INK = 0xFF000000.toInt()    // text on the yellow
-    const val GREEN = 0xFF30D158.toInt()
-    const val RED = 0xFFFF453A.toInt()
-    const val AMBER = 0xFFFF9F0A.toInt()
-    const val HAIRLINE = 0x1AFFFFFF       // the machined edge on surfaces
-    const val GLASS = 0xE01C1C1E.toInt()  // floating controls over maps and apps
+    // ColorOS-style surfaces that follow the phone: light grey page with white cards by day, true
+    // black (OLED pixels off) with graphite cards by night. Apex amber is the one accent in both.
+    const val SIGN = 0xFF2F6BFF.toInt()   // Apex blue (ColorOS's own accent): buttons, switches, the selected tab
+    const val INK = 0xFFFFFFFF.toInt()    // text and glyphs on the blue
+    // row icon circles, ColorOS style (white glyph on top, readable in light and dark)
+    const val BLUE = 0xFF3D7BF7.toInt()
+    const val ORANGE = 0xFFFF8A1F.toInt()
+    const val TEAL = 0xFF14AFA0.toInt()
+    const val PURPLE = 0xFF8B6CEF.toInt()
+    const val INDIGO = 0xFF5E5CE6.toInt()
+    const val ROSE = 0xFFF2545B.toInt()
+    const val GREY = 0xFF8E8E93.toInt()
+    var dark = true; private set
+    var BG = 0; private set
+    var CARD = 0; private set
+    var RAISED = 0; private set           // buttons on a card, pressed
+    var TEXT = 0; private set
+    var DIM = 0; private set
+    var GREEN = 0; private set
+    var RED = 0; private set
+    var AMBER = 0; private set            // warnings as text
+    var HAIRLINE = 0; private set         // dividers between rows
+    var GLASS = 0; private set            // floating controls over maps and apps
+    var RIPPLE = 0; private set
+
+    init { use(true) }
+
+    /** Follow the phone's dark mode (the bike screen always passes dark: it's a riding display). */
+    fun use(ctx: Context, forceDark: Boolean = false) = use(forceDark ||
+        (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
+
+    private fun use(night: Boolean) {
+        dark = night
+        if (night) {
+            BG = 0xFF000000.toInt(); CARD = 0xFF1C1C1E.toInt(); RAISED = 0xFF2C2C2E.toInt()
+            TEXT = 0xFFF5F5F7.toInt(); DIM = 0xFF98989D.toInt()
+            GREEN = 0xFF30D158.toInt(); RED = 0xFFFF453A.toInt(); AMBER = 0xFFFF9F0A.toInt()
+            HAIRLINE = 0x1FFFFFFF; GLASS = 0xF51C1C1E.toInt(); RIPPLE = 0x40FFFFFF
+        } else {
+            BG = 0xFFF2F2F4.toInt(); CARD = 0xFFFFFFFF.toInt(); RAISED = 0xFFECECEF.toInt()
+            TEXT = 0xFF1A1A1C.toInt(); DIM = 0xFF84848A.toInt()
+            GREEN = 0xFF1FA64A.toInt(); RED = 0xFFE5352B.toInt(); AMBER = 0xFFD07A00.toInt()
+            HAIRLINE = 0x17000000; GLASS = 0xF7FFFFFF.toInt(); RIPPLE = 0x22000000
+        }
+    }
 }
+
+/** Page, bar and dialog colours for the current [Palette] (call after [Palette.use], before building views). */
+internal fun Activity.applyPalette() {
+    window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Palette.BG))
+    window.statusBarColor = Palette.BG
+    window.navigationBarColor = Palette.BG
+    val light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+        android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+    window.decorView.windowInsetsController?.setSystemBarsAppearance(if (Palette.dark) 0 else light, light) // decorView first: it creates the controller
+}
+
+/** System dialogs in the same light/dark as the app. */
+internal val dialogTheme get() =
+    if (Palette.dark) android.R.style.Theme_DeviceDefault_Dialog_Alert else android.R.style.Theme_DeviceDefault_Light_Dialog_Alert
 
 internal fun Context.dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -72,7 +117,7 @@ internal fun Context.glass(radius: Int) = rounded(Palette.GLASS, radius, Palette
 internal fun Context.sheet(radius: Int) = rounded(Palette.CARD, radius, Palette.HAIRLINE)
 
 internal fun Context.pressable(color: Int, radius: Int = 22) =
-    RippleDrawable(ColorStateList.valueOf(0x40FFFFFF), rounded(color, radius), null)
+    RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE), rounded(color, radius), null)
 
 internal fun Context.text(
     size: Float, color: Int = Palette.TEXT, bold: Boolean = false, lines: Int = 1
@@ -147,7 +192,7 @@ internal fun Context.pill(
 
 internal fun Context.card(vertical: Boolean = true) = LinearLayout(this).apply {
     orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
-    background = rounded(Palette.CARD, 28, Palette.HAIRLINE)
+    background = rounded(Palette.CARD, 22)
     setPadding(dp(20), dp(18), dp(20), dp(18))
 }
 
@@ -216,6 +261,83 @@ internal class Icon(ctx: Context, kind: String) : View(ctx) {
                 full.op(bite, Path.Op.DIFFERENCE)
                 c.drawPath(full, paint)
             }
+            // settings-row glyphs (white on a coloured circle)
+            "chevron" -> {
+                line.strokeWidth = s * 0.26f
+                path.moveTo(x - s * 0.25f, y - s * 0.55f); path.lineTo(x + s * 0.3f, y); path.lineTo(x - s * 0.25f, y + s * 0.55f)
+                c.drawPath(path, line); path.reset()
+            }
+            "check" -> {
+                line.strokeWidth = s * 0.26f
+                path.moveTo(x - s * 0.7f, y); path.lineTo(x - s * 0.15f, y + s * 0.55f); path.lineTo(x + s * 0.75f, y - s * 0.5f)
+                c.drawPath(path, line); path.reset()
+            }
+            "bluetooth" -> {
+                line.strokeWidth = s * 0.2f
+                path.moveTo(x - s * 0.55f, y - s * 0.45f); path.lineTo(x + s * 0.5f, y + s * 0.45f); path.lineTo(x, y + s * 0.95f)
+                path.lineTo(x, y - s * 0.95f); path.lineTo(x + s * 0.5f, y - s * 0.45f); path.lineTo(x - s * 0.55f, y + s * 0.45f)
+                c.drawPath(path, line); path.reset()
+            }
+            "wifi" -> {
+                line.strokeWidth = s * 0.22f
+                for (r in floatArrayOf(0.6f, 1.15f)) {
+                    c.drawArc(x - s * r, y + s * 0.6f - s * r, x + s * r, y + s * 0.6f + s * r, 225f, 90f, false, line)
+                }
+                c.drawCircle(x, y + s * 0.55f, s * 0.17f, paint)
+            }
+            "pin" -> {
+                path.addCircle(x, y - s * 0.3f, s * 0.68f, Path.Direction.CW)
+                path.moveTo(x - s * 0.6f, y - s * 0.02f); path.lineTo(x, y + s); path.lineTo(x + s * 0.6f, y - s * 0.02f); path.close()
+                path.op(Path().apply { addCircle(x, y - s * 0.3f, s * 0.26f, Path.Direction.CW) }, Path.Op.DIFFERENCE)
+            }
+            "bell" -> {
+                c.drawRoundRect(x - s * 0.62f, y - s * 0.8f, x + s * 0.62f, y + s * 0.5f, s * 0.6f, s * 0.6f, paint)
+                c.drawRect(x - s * 0.62f, y - s * 0.1f, x + s * 0.62f, y + s * 0.5f, paint)
+                c.drawRoundRect(x - s * 0.9f, y + s * 0.35f, x + s * 0.9f, y + s * 0.55f, s * 0.1f, s * 0.1f, paint)
+                c.drawCircle(x, y + s * 0.75f, s * 0.2f, paint)
+            }
+            "battery" -> {
+                line.strokeWidth = s * 0.16f
+                c.drawRoundRect(x - s * 0.48f, y - s * 0.75f, x + s * 0.48f, y + s * 0.95f, s * 0.18f, s * 0.18f, line)
+                c.drawRect(x - s * 0.2f, y - s * 1.0f, x + s * 0.2f, y - s * 0.75f, paint)
+                c.drawRect(x - s * 0.26f, y - s * 0.05f, x + s * 0.26f, y + s * 0.72f, paint)
+            }
+            "touch" -> {
+                line.strokeWidth = s * 0.16f
+                c.drawCircle(x, y, s * 0.85f, line)
+                c.drawCircle(x, y, s * 0.38f, paint)
+            }
+            "phone" -> {
+                line.strokeWidth = s * 0.18f
+                c.drawRoundRect(x - s * 0.55f, y - s, x + s * 0.55f, y + s, s * 0.22f, s * 0.22f, line)
+                c.drawRoundRect(x - s * 0.2f, y + s * 0.62f, x + s * 0.2f, y + s * 0.74f, s * 0.06f, s * 0.06f, paint)
+            }
+            "screen" -> { // the handlebar phone, sideways
+                line.strokeWidth = s * 0.18f
+                c.drawRoundRect(x - s, y - s * 0.62f, x + s, y + s * 0.62f, s * 0.22f, s * 0.22f, line)
+                c.drawCircle(x, y, s * 0.24f, paint)
+            }
+            "lock" -> {
+                line.strokeWidth = s * 0.2f
+                c.drawArc(x - s * 0.45f, y - s * 0.95f, x + s * 0.45f, y - s * 0.05f, 180f, 180f, false, line)
+                c.drawLine(x - s * 0.45f, y - s * 0.5f, x - s * 0.45f, y - s * 0.1f, line)
+                c.drawLine(x + s * 0.45f, y - s * 0.5f, x + s * 0.45f, y - s * 0.1f, line)
+                c.drawRoundRect(x - s * 0.7f, y - s * 0.15f, x + s * 0.7f, y + s * 0.9f, s * 0.15f, s * 0.15f, paint)
+            }
+            "route" -> { // a ride: two dots joined by a winding line
+                line.strokeWidth = s * 0.18f
+                path.moveTo(x - s * 0.6f, y + s * 0.65f)
+                path.cubicTo(x + s * 0.9f, y + s * 0.5f, x - s * 0.9f, y - s * 0.5f, x + s * 0.6f, y - s * 0.65f)
+                c.drawPath(path, line); path.reset()
+                c.drawCircle(x - s * 0.6f, y + s * 0.65f, s * 0.24f, paint)
+                c.drawCircle(x + s * 0.6f, y - s * 0.65f, s * 0.24f, paint)
+            }
+            "book" -> {
+                line.strokeWidth = s * 0.16f
+                c.drawRoundRect(x - s * 0.75f, y - s * 0.85f, x + s * 0.75f, y + s * 0.85f, s * 0.15f, s * 0.15f, line)
+                c.drawLine(x - s * 0.35f, y - s * 0.3f, x + s * 0.4f, y - s * 0.3f, line)
+                c.drawLine(x - s * 0.35f, y + s * 0.15f, x + s * 0.4f, y + s * 0.15f, line)
+            }
         }
         c.drawPath(path, paint)
     }
@@ -274,7 +396,7 @@ internal class Icon(ctx: Context, kind: String) : View(ctx) {
 
 /** A dashed road-marking line: the seam between the dock and the stage. */
 internal class LaneLine(ctx: Context, private val vertical: Boolean) : View(ctx) {
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x66FFB020 }
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x40FFFFFF }
 
     override fun onDraw(c: Canvas) {
         val thick = if (vertical) width.toFloat() else height.toFloat()
@@ -292,6 +414,92 @@ internal class LaneLine(ctx: Context, private val vertical: Boolean) : View(ctx)
 
 internal fun Context.iconButton(kind: String, color: Int = Palette.RAISED, action: () -> Unit) =
     Icon(this, kind).apply { background = pressable(color); onTap(action) }
+
+// ---------- ColorOS-style settings kit: big title, grouped cards of rows, switches ----------
+
+internal fun Context.largeTitle(s: String) = text(34f, bold = true).apply { text = s; setPadding(dp(8), dp(16), dp(8), dp(2)) }
+
+/** Small grey label over a group of rows. */
+internal fun Context.sectionLabel(s: String) = text(14f, Palette.DIM).apply { text = s; setPadding(dp(22), dp(22), dp(22), dp(8)) }
+
+/** A rounded card holding rows, with hairlines between them that start where the row text does. */
+internal fun Context.group(inset: Int = 68) = LinearLayout(this).apply {
+    orientation = LinearLayout.VERTICAL
+    background = rounded(Palette.CARD, 22)
+    clipToOutline = true // the first and last row's press ripple keeps the card's round corners
+    showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+    dividerDrawable = android.graphics.drawable.InsetDrawable(
+        GradientDrawable().apply { setColor(Palette.HAIRLINE); setSize(1, maxOf(1, dp(1) / 2)) }, dp(inset), 0, dp(16), 0)
+}
+
+/** A coloured circle with a white glyph: the icon at the start of a row. */
+internal fun Context.badge(kind: String, color: Int) = Icon(this, kind).apply {
+    background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(color) }
+    tint = 0xFFFFFFFF.toInt()
+}
+
+/** One settings row: [icon] title / grey summary ... trailing switch, value or chevron. */
+internal class Row(ctx: Context, icon: String?, color: Int, label: String) : LinearLayout(ctx) {
+    val title = ctx.text(17f, lines = 2).apply { text = label }
+    val summary = ctx.text(13f, Palette.DIM, lines = 5).apply { visibility = GONE; setPadding(0, ctx.dp(2), 0, 0) }
+    /** Trailing slot: a [Toggle], a value, a chevron. */
+    val end = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL }
+    val icon = icon?.let { ctx.badge(it, color) }
+
+    init {
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = ctx.dp(62)
+        setPadding(ctx.dp(16), ctx.dp(12), ctx.dp(14), ctx.dp(12))
+        this.icon?.let { addView(it, LayoutParams(ctx.dp(36), ctx.dp(36)).apply { rightMargin = ctx.dp(16) }) }
+        addView(LinearLayout(ctx).apply { orientation = VERTICAL; addView(title); addView(summary) }, LayoutParams(0, -2, 1f))
+        addView(end, LayoutParams(-2, -2).apply { leftMargin = ctx.dp(10) })
+    }
+
+    fun summary(s: String?) = apply { summary.text = s; summary.visibility = if (s.isNullOrEmpty()) GONE else VISIBLE }
+
+    /** Rows press flat (a ripple, no shrinking), like the phone's own Settings. */
+    fun tap(action: () -> Unit) = apply {
+        background = RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE), null, android.graphics.drawable.ColorDrawable(-1))
+        setOnClickListener { performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); action() }
+    }
+
+    /** Grey value text then a chevron, e.g. "Connected  >". */
+    fun value(s: String?, chevron: Boolean = true) = apply {
+        end.removeAllViews()
+        if (!s.isNullOrEmpty()) end.addView(context.text(15f, Palette.DIM).apply { text = s })
+        if (chevron) end.addView(Icon(context, "chevron").apply { tint = Palette.DIM }, LayoutParams(context.dp(22), context.dp(22)))
+    }
+
+    fun toggle(t: Toggle) = apply { end.removeAllViews(); end.addView(t, LayoutParams(context.dp(50), context.dp(30))) }
+}
+
+/** The amber switch. It shows a state; the row it sits in decides what a tap does. */
+internal class Toggle(ctx: Context) : View(ctx) {
+    var checked = false
+        set(v) {
+            if (field == v) return
+            field = v
+            android.animation.ValueAnimator.ofFloat(pos, if (v) 1f else 0f).apply {
+                duration = 220; interpolator = Motion.arrive
+                addUpdateListener { pos = it.animatedValue as Float; invalidate() }
+            }.start()
+        }
+    private var pos = 0f
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val off = if (Palette.dark) 0xFF48484A.toInt() else 0xFFD6D6DB.toInt()
+
+    /** Set without the slide (first draw). */
+    fun set(v: Boolean) { checked = v; pos = if (v) 1f else 0f; invalidate() }
+
+    override fun onDraw(c: Canvas) {
+        val h = height.toFloat(); val w = width.toFloat()
+        paint.color = android.animation.ArgbEvaluator().evaluate(pos, off, Palette.SIGN) as Int
+        c.drawRoundRect(0f, 0f, w, h, h / 2, h / 2, paint)
+        val r = h / 2 - h * 0.1f
+        paint.color = 0xFFFFFFFF.toInt()
+        c.drawCircle(h / 2 + (w - h) * pos, h / 2, r, paint)
+    }
+}
 
 // ---------- role picker + main phone setup ----------
 
@@ -330,9 +538,9 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Palette.BG
+        Palette.use(this) // light or dark, as the phone is (switching recreates the screen)
+        applyPalette()
         preferFastestRefresh()
-        window.navigationBarColor = Palette.BG
         if (BuildConfig.DEBUG) intent.getStringExtra("light")?.let { Daylight.forced = runCatching { Daylight.valueOf(it) }.getOrNull() }
         when (val role = prefs.getString("role", null)) {
             null -> showPicker()
@@ -419,20 +627,19 @@ class MainActivity : Activity() {
             }
         }
         root.addView(page {
-            addView(text(32f, bold = true).apply { text = "Apex" })
-            addView(text(16f, Palette.DIM).apply { text = "Just this phone"; setPadding(0, dp(4), 0, dp(20)) })
-            addView(ride, LinearLayout.LayoutParams(-1, dp(72)).apply { val m = dp(6); setMargins(m, m, m, dp(24)) })
-            addView(text(22f, bold = true).apply { text = "Rides"; setPadding(dp(6), 0, 0, dp(8)) })
+            addView(largeTitle("Apex"))
+            addView(text(15f, Palette.DIM).apply { text = "Just this phone"; setPadding(dp(8), dp(2), dp(8), dp(20)) })
+            addView(ride, LinearLayout.LayoutParams(-1, dp(64)).apply { bottomMargin = dp(8) })
+            addView(sectionLabel("Rides"))
             addView(ridesList, wrap(0))
-            addView(text(15f, Palette.DIM).apply {
-                text = "Change role"
-                gravity = Gravity.CENTER
-                onTap {
+            addView(sectionLabel("Apex"))
+            addView(group(inset = 16).apply {
+                addView(Row(context, null, 0, "Change role").summary("Main phone, bike screen or just this phone").value(null).tap {
                     stopService(Intent(this@MainActivity, SoloRideService::class.java))
                     prefs.edit().remove("role").apply()
                     showPicker()
-                }
-            }, LinearLayout.LayoutParams(-1, dp(48)).apply { topMargin = dp(28) })
+                })
+            }, wrap(0))
         }, FrameLayout.LayoutParams(-1, -1))
         setContentView(root)
         refreshUi?.invoke()
@@ -478,9 +685,13 @@ class MainActivity : Activity() {
     private fun page(build: LinearLayout.() -> Unit) = ScrollView(this).apply {
         setBackgroundColor(Palette.BG)
         isFillViewport = true
+        // Android 15 draws apps under the status bar: scroll below it, not behind the clock
+        setOnApplyWindowInsetsListener { v, ins ->
+            v.setPadding(0, ins.getInsets(WindowInsets.Type.statusBars()).top, 0, 0); ins
+        }
         addView(LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(40), dp(18), dp(24))
+            setPadding(dp(16), dp(16), dp(16), dp(24))
             build()
         })
     }
@@ -489,21 +700,16 @@ class MainActivity : Activity() {
         soloRoot = null
         refreshUi = null
         onPicker = true
-        fun choice(title: String, sub: String, accent: Int, role: String) = card().apply {
-            gravity = Gravity.CENTER_VERTICAL
-            background = pressable(Palette.CARD, 26)
-            setPadding(dp(24), dp(28), dp(24), dp(28))
-            addView(View(context).apply { background = rounded(accent, 6) }, LinearLayout.LayoutParams(dp(36), dp(6)))
-            addView(text(24f, bold = true).apply { text = title; setPadding(0, dp(14), 0, dp(4)) })
-            addView(text(15f, Palette.DIM, lines = 3).apply { text = sub })
-            onTap { choose(role) }
-        }
+        fun choice(icon: String, color: Int, title: String, sub: String, role: String) =
+            Row(this, icon, color, title).summary(sub).value(null).tap { choose(role) }
         setContentView(page {
-            addView(text(32f, bold = true).apply { text = "Apex" })
-            addView(text(16f, Palette.DIM).apply { text = "Which phone is this?"; setPadding(0, dp(4), 0, dp(20)) })
-            addView(choice("Main phone", "Stays in your pocket. Shares music, Maps and calls.", Palette.SIGN, "main"), wrap())
-            addView(choice("Bike screen", "Mounted on the handlebar. Shows everything big.", Palette.GREEN, "bike"), wrap())
-            addView(choice("Just this phone", "Ride with Google Maps on this phone. Apex adds speed, lean and your ride stats.", Palette.TEXT, "solo"), wrap())
+            addView(largeTitle("Apex"))
+            addView(text(15f, Palette.DIM).apply { text = "Which phone is this?"; setPadding(dp(8), dp(2), dp(8), dp(20)) })
+            addView(group().apply {
+                addView(choice("phone", Palette.SIGN, "Main phone", "Stays in your pocket. Shares music, Maps and calls.", "main"))
+                addView(choice("screen", Palette.TEAL, "Bike screen", "Mounted on the handlebar. Shows everything big.", "bike"))
+                addView(choice("pin", Palette.GREEN, "Just this phone", "Ride with Google Maps on this phone. Apex adds speed, lean and your ride stats.", "solo"))
+            }, wrap(0))
         })
     }
 
@@ -526,32 +732,28 @@ class MainActivity : Activity() {
             }
         }
 
-        var showAllSetup = false
-        /** One line of the setup checklist: title, hint, and a "Fix" button while not done. */
-        class Step(val title: String, val hint: String, val done: () -> Boolean, val live: (() -> String)? = null, val show: () -> Boolean = { true }, val optional: Boolean = false, val perm: Boolean = false, val fix: () -> Unit) {
-            val mark = text(18f, bold = true)
-            val hintView = text(13f, Palette.DIM, lines = 3).apply { text = hint }
-            val button = pill("Fix", Palette.RAISED, 15f, action = fix)
-            val view = LinearLayout(this@MainActivity).apply {
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(10), 0, dp(10))
-                addView(mark, LinearLayout.LayoutParams(dp(34), -2))
-                addView(LinearLayout(context).apply {
-                    orientation = LinearLayout.VERTICAL
-                    addView(text(17f, bold = true).apply { text = title })
-                    addView(hintView)
-                }, LinearLayout.LayoutParams(0, -2, 1f))
-                addView(button, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(8) })
-            }
+        /**
+         * One row of Setup, ColorOS style. Settings Apex needs show a switch (on = granted; tapping opens
+         * the phone's own page for it). Links show their state and, until they're up, what to tap.
+         */
+        class Step(val title: String, val hint: String, val done: () -> Boolean, val live: (() -> String)? = null, val show: () -> Boolean = { true }, val optional: Boolean = false, val perm: Boolean = false, val icon: String = "check", val color: Int = Palette.GREY, val fix: () -> Unit) {
+            val sw = Toggle(this@MainActivity)
+            val view = Row(this@MainActivity, icon, color, title).tap { if (perm || !done()) fix() }
+            private var shown: String? = null
+
+            init { if (perm) view.toggle(sw.apply { set(done()) }) }
 
             fun refresh() {
-                live?.let { hintView.text = it() }
                 val ok = done()
-                mark.text = if (ok) "✓" else if (optional) "+" else "!"
-                view.visibility = if (ok && !showAllSetup) View.GONE else View.VISIBLE
-                mark.setTextColor(if (ok) Palette.GREEN else if (optional) Palette.DIM else Palette.AMBER)
-                button.text = if (optional) "Set up" else "Fix"
-                button.visibility = if (ok) View.GONE else View.VISIBLE
+                // granted settings stay quiet; anything not done yet says how to fix it
+                view.summary(live?.invoke() ?: hint.takeIf { !ok })
+                if (perm) sw.checked = ok
+                val value = if (ok) "" else if (optional) "Set up" else "Fix"
+                if (!perm && value != shown) {
+                    shown = value
+                    view.value(value, chevron = !ok)
+                    if (ok) view.end.addView(Icon(this@MainActivity, "check").apply { tint = Palette.GREEN }, LinearLayout.LayoutParams(dp(26), dp(26)))
+                }
             }
         }
 
@@ -568,7 +770,7 @@ class MainActivity : Activity() {
                     MainState.connectingId != null -> "Connecting…"
                     else -> "Not connected. Keep the bike screen open nearby, or tap Fix to scan its code again."
                 }
-            }) { scanBike() },
+            }, icon = "bluetooth", color = Palette.BLUE) { scanBike() },
             Step("Bike Wi-Fi", "Apps and video travel over the bike phone's own Wi-Fi. To stay on it, turn off Auto-connect for your other saved Wi-Fi (home, office).", {
                 MainWifi.network != null
             }, live = {
@@ -579,17 +781,17 @@ class MainActivity : Activity() {
                     creds == null -> "Waiting for the bike to start its Wi-Fi (bike phone: Wi-Fi and Location on)"
                     else -> "Joining ${creds.first}… tap Connect if Android asks"
                 }
-            }) {
+            }, icon = "wifi", color = Palette.TEAL) {
                 MainWifi.retry()
                 Toast.makeText(this, "Joining the bike Wi-Fi…", Toast.LENGTH_SHORT).show()
             },
-            Step("Permissions", "Bluetooth, phone calls, notifications", { missing("main").isEmpty() }, perm = true) {
+            Step("Permissions", "Bluetooth, phone calls, notifications", { missing("main").isEmpty() }, perm = true, icon = "lock", color = Palette.GREEN) {
                 continueAs("main")
             },
             Step(
                 "Notification access",
                 "Needed for music, Maps and caller names. Greyed out? App info → ⋮ → Allow restricted settings",
-                { nm.isNotificationListenerAccessGranted(listener) }, perm = true
+                { nm.isNotificationListenerAccessGranted(listener) }, perm = true, icon = "bell", color = Palette.ROSE
             ) {
                 // straight to Apex's switch, not the list of every app
                 runCatching {
@@ -599,7 +801,7 @@ class MainActivity : Activity() {
             },
             Step("Battery unrestricted", "Stops the phone killing the link", {
                 pm.isIgnoringBatteryOptimizations(packageName)
-            }, perm = true) {
+            }, perm = true, icon = "battery", color = Palette.GREEN) {
                 @SuppressLint("BatteryLife")
                 val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
                 startActivity(i)
@@ -609,7 +811,7 @@ class MainActivity : Activity() {
                 "Touch control",
                 "Lets the bike open Maps and apps and tap them (Mirror mode: Android won't let Apex open apps from the background without it), and the 3-second volume hold that wakes this phone. Greyed out? App info → ⋮ → Allow restricted settings",
                 { TouchService.instance != null },
-                perm = true
+                perm = true, icon = "touch", color = Palette.PURPLE
             ) {
                 if (ProjectionHost.running && !MirrorService.running) {
                     ProjectionHost.heal() // the helper switches it on for us
@@ -626,7 +828,7 @@ class MainActivity : Activity() {
             // Mirror needs the panel on, so "dark" = backlight to minimum, which needs this permission.
             Step("Dark while riding", "Lets Apex turn this phone's brightness right down while its apps are on the bike.", {
                 Dim.allowed(this)
-            }, optional = SelfAdb.isPaired(this), perm = true) {
+            }, optional = SelfAdb.isPaired(this), perm = true, icon = "moon", color = Palette.INDIGO) {
                 if (ProjectionHost.running && !MirrorService.running) ProjectionHost.heal()
                 else startActivity(Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:$packageName")))
             },
@@ -637,7 +839,7 @@ class MainActivity : Activity() {
                 else if (ProjectionHost.useHelper(this)) ProjectionHost.status.takeIf { it != "Not started" }
                     ?: "Tap Fix to start (the screen can be off while riding)."
                 else "Tap Fix, then Share screen, at the start of each ride."
-            }) {
+            }, icon = "grid", color = Palette.ORANGE) {
                 if (ProjectionHost.useHelper(this)) {
                     ProjectionHost.start(this) { Toast.makeText(this, ProjectionHost.status, Toast.LENGTH_LONG).show() }
                 } else {
@@ -646,9 +848,9 @@ class MainActivity : Activity() {
             },
             // One-time pairing with this phone's own Wireless debugging: Apex's helper then switches on
             // everything below by itself, apps run on a hidden display, and the screen can be truly off.
-            Step("Screen-off mode (optional)", "This phone's screen can be fully off while riding, and there's no \"Start recording?\" each ride. Needs Developer options, once. Without it everything still works: the screen just stays on, dimmed.", {
+            Step("Screen-off mode", "This phone's screen can be fully off while riding, and there's no \"Start recording?\" each ride. Needs Developer options, once. Without it everything still works: the screen just stays on, dimmed.", {
                 SelfAdb.isPaired(this)
-            }, optional = true, live = {
+            }, optional = true, icon = "screen", color = Palette.GREY, live = {
                 when {
                     SelfAdb.isPaired(this) -> "On: the screen can be fully off while riding"
                     Settings.Global.getInt(contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 0 ->
@@ -667,7 +869,9 @@ class MainActivity : Activity() {
             if (st.title == "Permissions") permissionsNeed("main", "Bluetooth to reach the bike, phone for calls, location for speed, and notifications.")
             else Need(st.title, st.hint, optional = st.optional, done = st.done, open = st.fix)
         }.toMutableList().apply {
-            add(1, locationNeed("Your riding speed comes from this phone's GPS, and this phone finds the bike and its Wi-Fi with Location on."))
+            add(1, bluetoothNeed("Apex talks to the bike screen over Bluetooth."))
+            add(2, locationNeed("Your riding speed comes from this phone's GPS, and this phone finds the bike and its Wi-Fi with Location on."))
+            add(3, wifiNeed("The bike's apps and screen come over the bike's own Wi-Fi (it doesn't use your internet)."))
         }
 
         val savedBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -675,42 +879,31 @@ class MainActivity : Activity() {
         val nearbyHeader = LinearLayout(this)
         val setupSummary = text(16f, Palette.GREEN, bold = true)
         val searching = text(14f, Palette.DIM).apply { gravity = Gravity.END }
-        val linkToggle = text(15f, Palette.DIM).apply {
-            gravity = Gravity.CENTER
-            onTap {
-                val svc = Intent(this@MainActivity, MainLinkService::class.java)
-                when {
-                    // Stop Apex: disconnect, screen back on, close the app (nothing keeps running)
-                    MainState.running -> { ProjectionHost.screen(true); stopService(svc); finishAndRemoveTask() }
-                    bluetoothReady("main") -> startForegroundService(svc)
-                    else -> continueAs("main")
-                }
+        val linkToggle = Row(this, null, 0, "Stop Apex").tap {
+            val svc = Intent(this@MainActivity, MainLinkService::class.java)
+            when {
+                // Stop Apex: disconnect, screen back on, close the app (nothing keeps running)
+                MainState.running -> { ProjectionHost.screen(true); stopService(svc); finishAndRemoveTask() }
+                bluetoothReady("main") -> startForegroundService(svc)
+                else -> continueAs("main")
             }
         }
 
-        fun heading(s: String) = text(20f, bold = true).apply { text = s; setPadding(dp(6), dp(22), dp(6), dp(4)) }
+        fun heading(s: String) = sectionLabel(s)
 
         // ---- three screens behind a bottom bar: Home, Setup, Guide ----
-        val nextCount = text(13f, Palette.DIM)
-        val nextTitle = text(22f, bold = true, lines = 2)
-        val nextHint = text(14f, Palette.DIM, lines = 4)
-        var nextFix: (() -> Unit)? = null
-        val homeSetupCard = card().apply {
-            visibility = View.GONE
-            addView(nextCount)
-            addView(nextTitle.apply { setPadding(0, dp(4), 0, dp(4)) })
-            addView(nextHint)
-            addView(pill("Fix", Palette.SIGN, 17f, Palette.INK) { nextFix?.invoke() }, // the hints say "Tap Fix"
-                LinearLayout.LayoutParams(-1, dp(52)).apply { topMargin = dp(14) })
-        }
+        // Home shows only the next setup step, as one row; tapping it does that step's Fix
+        val homeSetupCard = group().apply { visibility = View.GONE }
+        var nextShown: Step? = null
+        var nextRow: Row? = null
 
         val home = page {
-            addView(text(32f, bold = true).apply { text = "Apex" })
-            addView(text(16f, Palette.DIM).apply { text = "Main phone"; setPadding(0, dp(4), 0, 0) })
+            addView(largeTitle("Apex"))
+            addView(text(15f, Palette.DIM).apply { text = "Main phone"; setPadding(dp(8), dp(2), dp(8), 0) })
 
             addView(heading("Your bike"))
             addView(savedBox, wrap(0))
-            addView(homeSetupCard, wrap().apply { topMargin = dp(10) })
+            addView(homeSetupCard, wrap(0).apply { topMargin = dp(12) })
 
             addView(nearbyHeader.apply {
                 gravity = Gravity.BOTTOM
@@ -719,36 +912,30 @@ class MainActivity : Activity() {
             })
             addView(nearbyBox, wrap(0))
 
-            // quiet footer: two text buttons side by side
-            addView(LinearLayout(context).apply {
-                setPadding(0, dp(28), 0, dp(12))
-                addView(linkToggle, LinearLayout.LayoutParams(0, dp(48), 1f))
-                addView(text(15f, Palette.DIM).apply {
-                    text = "Change role"
-                    gravity = Gravity.CENTER
-                    onTap {
-                        stopService(Intent(this@MainActivity, MainLinkService::class.java))
-                        ProjectionHost.quit(this@MainActivity)
-                        prefs.edit().remove("role").apply()
-                        showPicker()
-                    }
-                }, LinearLayout.LayoutParams(0, dp(48), 1f))
+            addView(heading("Apex"))
+            addView(group(inset = 16).apply {
+                addView(linkToggle)
+                addView(Row(context, null, 0, "Change role").summary("Main phone, bike screen or just this phone").value(null).tap {
+                    stopService(Intent(this@MainActivity, MainLinkService::class.java))
+                    ProjectionHost.quit(this@MainActivity)
+                    prefs.edit().remove("role").apply()
+                    showPicker()
+                })
             }, wrap(0))
         }
 
         val setup = page {
-            addView(text(32f, bold = true).apply { text = "Setup" })
-            addView(text(16f, Palette.DIM, lines = 2).apply {
-                text = "Everything Apex needs on this phone"; setPadding(0, dp(4), 0, dp(14))
-            })
-            addView(card().apply {
-                // one line when everything's done; tap it to see (or hide) the finished steps
-                addView(setupSummary.apply {
-                    setPadding(dp(4), dp(10), dp(4), dp(10))
-                    onTap { showAllSetup = !showAllSetup; refreshUi?.invoke() }
-                }, wrap(0))
-                steps.forEach { addView(it.view) }
-            }, wrap())
+            addView(largeTitle("Setup"))
+            addView(setupSummary.apply { setPadding(dp(8), dp(2), dp(8), 0) })
+            // links first, then the phone settings Apex needs, then the extra
+            listOf(
+                "Connection" to steps.filter { !it.perm && !it.optional },
+                "Allowed on this phone" to steps.filter { it.perm },
+                "Extra" to steps.filter { !it.perm && it.optional },
+            ).filter { it.second.isNotEmpty() }.forEach { (label, list) ->
+                addView(sectionLabel(label))
+                addView(group().apply { list.forEach { addView(it.view) } }, wrap(0))
+            }
         }
 
         // Guide: search box + one card per brand, this phone first
@@ -799,9 +986,9 @@ class MainActivity : Activity() {
             })
         }
         val guide = page {
-            addView(text(32f, bold = true).apply { text = "Phone guide" })
-            addView(text(16f, Palette.DIM, lines = 2).apply {
-                text = "Settings each brand needs so Apex keeps running"; setPadding(0, dp(4), 0, dp(14))
+            addView(largeTitle("Phone guide"))
+            addView(text(15f, Palette.DIM, lines = 2).apply {
+                text = "Settings each brand needs so Apex keeps running"; setPadding(dp(8), dp(2), dp(8), dp(14))
             })
             addView(search, wrap(0))
             guideCards.forEach { (_, v) -> addView(v, wrap().apply { topMargin = dp(10) }) }
@@ -813,7 +1000,7 @@ class MainActivity : Activity() {
         val ridesPage = page {
             addView(LinearLayout(context).apply {
                 gravity = Gravity.CENTER_VERTICAL
-                addView(text(32f, bold = true).apply { text = "Rides" }, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(largeTitle("Rides"), LinearLayout.LayoutParams(0, -2, 1f))
                 addView(pill("Sync", Palette.RAISED, 15f) {
                     if (MainState.connectedId == null) Toast.makeText(context, "Connect to your bike first", Toast.LENGTH_SHORT).show()
                     else {
@@ -822,8 +1009,8 @@ class MainActivity : Activity() {
                     }
                 }, LinearLayout.LayoutParams(-2, dp(44)))
             })
-            addView(text(16f, Palette.DIM, lines = 2).apply {
-                text = "Recorded on your bike. Tap a ride to see it and share it."; setPadding(0, dp(4), 0, dp(14))
+            addView(text(15f, Palette.DIM, lines = 2).apply {
+                text = "Recorded on your bike. Tap a ride to see it and share it."; setPadding(dp(8), dp(2), dp(8), dp(14))
             })
             addView(ridesList, wrap(0))
         }
@@ -849,30 +1036,34 @@ class MainActivity : Activity() {
         val pages = listOf(home, setup, guide, ridesPage)
         val content = FrameLayout(this).apply { pages.forEach { addView(it, FrameLayout.LayoutParams(-1, -1)) } }
         val tabLabels = listOf("Home", "Setup", "Guide", "Rides")
-        val tabs = tabLabels.map { label ->
-            text(15f, Palette.DIM, bold = true).apply {
-                text = label; gravity = Gravity.CENTER
-                setPadding(dp(8), dp(8), dp(8), dp(8))
+        val tabIcons = listOf("home", "check", "book", "route").map { Icon(this, it) }
+        val tabs = tabLabels.map { label -> text(12f, Palette.DIM, bold = true).apply { text = label; gravity = Gravity.CENTER } }
+        val tabCells = tabs.indices.map { i ->
+            LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                addView(tabIcons[i], LinearLayout.LayoutParams(dp(30), dp(30)))
+                addView(tabs[i], LinearLayout.LayoutParams(-1, -2))
             }
         }
+        val tabOn = Palette.SIGN
         fun select(i: Int) {
             mainTab = i
             pages.forEachIndexed { j, v -> v.visibility = if (j == i) View.VISIBLE else View.GONE }
             tabs.forEachIndexed { j, t ->
-                // quiet selection (graphite pill, white text): amber is kept for the one action that matters
-                t.setTextColor(if (j == i) Palette.TEXT else Palette.DIM)
-                t.background = if (j == i) rounded(Palette.RAISED, 24) else null
+                t.setTextColor(if (j == i) tabOn else Palette.DIM)
+                tabIcons[j].tint = if (j == i) tabOn else Palette.DIM
             }
             if (i == 3) fillRides()
             if (i != 2) (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
                 .hideSoftInputFromWindow(search.windowToken, 0)
         }
-        tabs.forEachIndexed { i, t -> t.onTap { select(i) } }
+        tabCells.forEachIndexed { i, t -> t.onTap { select(i) } }
         val bar = LinearLayout(this).apply {
-            background = glass(32)
+            background = sheet(32) // solid: rows scrolling under it don't show through the labels
             elevation = dp(12).toFloat()
             setPadding(dp(6), dp(6), dp(6), dp(6))
-            tabs.forEach { addView(it, LinearLayout.LayoutParams(0, dp(48), 1f)) }
+            tabCells.forEach { addView(it, LinearLayout.LayoutParams(0, dp(56), 1f)) }
         }
         // the bar floats over the content, clear of the phone's own gesture bar
         val barLp = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(20), 0, dp(20), dp(12)) }
@@ -890,7 +1081,7 @@ class MainActivity : Activity() {
             }
         })
         select(mainTab)
-        setupBadge = { left -> tabs[1].text = if (left > 0) "Setup  $left" else "Setup" }
+        setupBadge = { left -> tabs[1].text = if (left > 0) "Setup · $left" else "Setup" }
 
         refreshUi = {
             if (mainTab == 3) ridesFill?.invoke() // a ride just arrived from the bike
@@ -1025,26 +1216,28 @@ class MainActivity : Activity() {
             }
             } // end: lists only redraw when something changed
 
-            linkToggle.text = if (MainState.running) "Stop Apex" else "Start Apex"
-            linkToggle.setTextColor(if (MainState.running) Palette.RED else Palette.DIM)
+            linkToggle.title.text = if (MainState.running) "Stop Apex" else "Start Apex"
+            linkToggle.title.setTextColor(if (MainState.running) Palette.RED else Palette.TEXT)
             nearbyHeader.visibility = if (nearbyBox.childCount == 0) View.GONE else View.VISIBLE
             steps.forEach { it.refresh() }
             val required = steps.filter { !it.optional }
             val left = required.count { !it.done() }
             // guided first run: Home shows the next required step, one at a time, with one button
             val next = required.firstOrNull { !it.done() }
-            homeSetupCard.visibility = if (next != null) View.VISIBLE else View.GONE
-            if (next != null) {
-                nextCount.text = "Step ${required.indexOf(next) + 1} of ${required.size}"
-                nextTitle.text = next.title
-                nextHint.text = next.live?.invoke() ?: next.hint
-                nextFix = next.fix
+            // not while the Pair card above already says the same thing
+            val showNext = next != null && !(pairs.isEmpty() && next === steps.first())
+            homeSetupCard.visibility = if (showNext) View.VISIBLE else View.GONE
+            if (showNext && next != null) {
+                if (next !== nextShown) {
+                    nextShown = next
+                    homeSetupCard.removeAllViews()
+                    nextRow = Row(this, next.icon, next.color, next.title).tap { next.fix() }.also { homeSetupCard.addView(it) }
+                }
+                nextRow?.summary(next.live?.invoke() ?: next.hint)
+                nextRow?.value("${left} left")
             }
-            setupSummary.text = when {
-                left > 0 -> "$left step${if (left > 1) "s" else ""} left"
-                showAllSetup -> "✓ Setup complete · hide"
-                else -> "✓ Setup complete · show"
-            }
+            setupSummary.text = if (left > 0) "$left step${if (left > 1) "s" else ""} left" else "All set"
+
             setupSummary.setTextColor(if (left > 0) Palette.AMBER else Palette.GREEN)
             setupBadge?.invoke(left)
         }
@@ -1134,7 +1327,7 @@ class MainActivity : Activity() {
     }
 
     private fun confirmForget(id: String, name: String) {
-        android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+        android.app.AlertDialog.Builder(this, dialogTheme)
             .setTitle("Forget $name?")
             .setMessage("It will disconnect and won't reconnect. To use it again, scan its code.")
             .setNegativeButton("Cancel", null)
@@ -1159,6 +1352,12 @@ class MainActivity : Activity() {
     override fun onStop() {
         super.onStop()
         gateOnce.reset() // coming back from another app asks again
+    }
+
+    /** Back from the quick-settings shade (Bluetooth, Wi-Fi or Location switched off there). */
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) checkGate()
     }
 
     override fun onPause() {

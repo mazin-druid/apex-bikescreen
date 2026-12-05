@@ -25,7 +25,7 @@ object RideReport {
             style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
             strokeWidth = ctx.dp(5).toFloat()
         }
-        private val glow = Paint(line).apply { strokeWidth = ctx.dp(12).toFloat(); color = 0x22FFFFFF }
+        private val glow = Paint(line).apply { strokeWidth = ctx.dp(12).toFloat(); color = if (Palette.dark) 0x22FFFFFF else 0x14000000 }
         private val dot = Paint(Paint.ANTI_ALIAS_FLAG)
         private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Palette.INK; textSize = ctx.dp(13).toFloat(); typeface = android.graphics.Typeface.DEFAULT_BOLD
@@ -175,7 +175,7 @@ object RideReport {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(ctx.dp(16), ctx.dp(12), ctx.dp(16), ctx.dp(12))
             setBackgroundColor(Palette.BG)
-            addView(ctx.pill("Back", Palette.RAISED, 15f) { onClose() }, LinearLayout.LayoutParams(-2, ctx.dp(44)))
+            addView(ctx.iconButton("back") { onClose() }, LinearLayout.LayoutParams(ctx.dp(44), ctx.dp(44)))
             addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
             addView(ctx.pill("Share", Palette.SIGN, 15f, Palette.INK) { share(ctx, content) }, LinearLayout.LayoutParams(-2, ctx.dp(44)))
         }
@@ -236,7 +236,7 @@ object RideReport {
                     })
                     if (r.leanLeft + r.leanRight > 0) addView(ctx.text(14f, Palette.DIM).apply { text = "lean ${r.leanLeft}° left  ·  ${r.leanRight}° right  ·  smooth ${r.smooth}" })
                 }, LinearLayout.LayoutParams(0, -2, 1f))
-                addView(ctx.text(26f, Palette.DIM).apply { text = "›" })
+                addView(Icon(ctx, "chevron").apply { tint = Palette.DIM }, LinearLayout.LayoutParams(ctx.dp(22), ctx.dp(22)))
                 onTap { open(r.start) }
             }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ctx.dp(10) })
         }

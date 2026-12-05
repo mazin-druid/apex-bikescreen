@@ -18,17 +18,17 @@ data class Need(
     val open: () -> Unit = {},
 )
 
-/** Every time Apex comes to the front it asks for the first thing missing, once (Later never loops). */
+/** Every time Apex comes to the front it asks for the first thing missing; each thing once per visit (Later never loops). */
 object Gate {
     const val REQUEST = 7
 
     fun next(needs: List<Need>): Need? = needs.firstOrNull { !it.optional && !it.done() }
 
-    /** True the first time after [reset]: one ask per return to the app. */
+    /** True unless [title] was the last thing asked: fixing one moves on to the next, Later doesn't repeat it. */
     class Once {
-        private var asked = false
-        fun take(): Boolean = !asked.also { asked = true }
-        fun reset() { asked = false }
+        private var asked: String? = null
+        fun take(title: String): Boolean = (asked != title).also { asked = title }
+        fun reset() { asked = null }
     }
 }
 
@@ -76,6 +76,21 @@ fun Activity.batteryNeed() = Need(
             android.net.Uri.parse("package:$packageName")))
     })
 
+/** Bluetooth switched on: the link between the two phones. */
+fun Activity.bluetoothNeed(why: String) = Need(
+    "Bluetooth on", why,
+    done = { getSystemService(android.bluetooth.BluetoothManager::class.java)?.adapter?.isEnabled == true },
+    open = {
+        runCatching { startActivity(android.content.Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_ENABLE)) }
+            .onFailure { startActivity(android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)) }
+    })
+
+/** Wi-Fi switched on: the bike's private network (no internet needed). */
+fun Activity.wifiNeed(why: String) = Need(
+    "Wi-Fi on", why,
+    done = { getSystemService(android.net.wifi.WifiManager::class.java)?.isWifiEnabled == true },
+    open = { startActivity(android.content.Intent(android.provider.Settings.Panel.ACTION_WIFI)) })
+
 /** Display over other apps: the ride bubble floats over Google Maps. */
 fun Activity.overlayNeed() = Need(
     "Display over other apps", "The ride bubble with your speed and lean floats over Google Maps.",
@@ -100,14 +115,15 @@ fun Activity.askNeeds(once: Gate.Once, needs: List<Need>) {
 }
 
 private fun Activity.askNow(once: Gate.Once, needs: List<Need>) {
-    if (isFinishing || isDestroyed || !hasWindowFocus() || !once.take()) return
+    if (isFinishing || isDestroyed || !hasWindowFocus()) return
     val n = Gate.next(needs) ?: return
+    if (!once.take(n.title)) return
     if (n.runtime.isNotEmpty()) {
         val missing = n.runtime.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), Gate.REQUEST)
         return
     }
-    android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+    android.app.AlertDialog.Builder(this, dialogTheme)
         .setTitle("Apex needs: ${n.title}")
         .setMessage(n.why)
         .setNegativeButton("Later", null)

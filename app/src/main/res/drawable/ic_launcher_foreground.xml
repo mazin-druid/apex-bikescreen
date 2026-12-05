@@ -1,14 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Apex: the racing line through a corner, with the apex (where you lean most) marked in amber.
-     Inside the 66dp safe zone. -->
+<!-- Apex: the line through a corner as a bold peak, with the apex (where you lean most) marked
+     just inside it. Inside the 66dp safe zone. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <!-- the line: comes in wide, cuts to the inside, exits wide -->
-    <path android:strokeColor="#F5F5F7" android:strokeWidth="6.5"
-        android:strokeLineCap="round" android:fillColor="#00000000"
-        android:pathData="M30,76 C40,40 68,40 78,76" />
-    <!-- the apex -->
-    <path android:fillColor="#FFB020"
-        android:pathData="M54,49 m-7.5,0 a7.5,7.5 0,1,0 15,0 a7.5,7.5 0,1,0 -15,0" />
+    <path android:strokeColor="#FFFFFF" android:strokeWidth="9"
+        android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000"
+        android:pathData="M32,72 L54,36 L76,72" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M54,62 m-6,0 a6,6 0,1,0 12,0 a6,6 0,1,0 -12,0" />
 </vector>

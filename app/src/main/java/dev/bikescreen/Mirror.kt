@@ -127,6 +127,7 @@ class MirrorService : Service() {
 
     override fun onDestroy() {
         running = false
+        PhoneRotation.restore(this)
         runCatching { server?.close() }
         display?.release()
         projection?.stop()
@@ -162,7 +163,9 @@ class MirrorService : Service() {
         val boxH = hello[3].toIntOrNull() ?: return
         val fps = (hello.getOrNull(5)?.toIntOrNull() ?: 60).coerceIn(15, 60) // the bike's battery mode
 
-        // fit the phone's screen into the bike's stage, keeping its shape
+        // turn the phone to the bike's shape (a mirror can only be as wide as the phone is turned),
+        // then fit the phone's screen into the bike's stage, keeping its shape
+        PhoneRotation.match(this, landscape = boxW > boxH)
         val bounds = getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
         val phoneW = bounds.width()
         val phoneH = bounds.height()
@@ -253,6 +256,43 @@ class MirrorService : Service() {
         } catch (e: Exception) {
             runCatching { socket.close() }
         }
+    }
+}
+
+/**
+ * Simple casting mirrors the phone's own screen, so the phone turns to match the bike: a landscape
+ * bike gets landscape Maps. Uses "Modify system settings" (granted for Dark while riding). The rider's
+ * own rotation setting is kept in prefs and put back when casting ends, even after a crash.
+ */
+object PhoneRotation {
+    private const val KEY = "rotationBefore" // "auto,user" from before casting turned the phone
+
+    fun match(ctx: Context, landscape: Boolean) {
+        if (!android.provider.Settings.System.canWrite(ctx)) return
+        val cr = ctx.contentResolver
+        val prefs = ctx.getSharedPreferences("bikescreen", Context.MODE_PRIVATE)
+        if (prefs.getString(KEY, null) == null) prefs.edit().putString(KEY,
+            "${android.provider.Settings.System.getInt(cr, android.provider.Settings.System.ACCELEROMETER_ROTATION, 1)}," +
+                "${android.provider.Settings.System.getInt(cr, android.provider.Settings.System.USER_ROTATION, 0)}").commit()
+        val want = if (landscape) android.view.Surface.ROTATION_90 else android.view.Surface.ROTATION_0
+        runCatching {
+            android.provider.Settings.System.putInt(cr, android.provider.Settings.System.ACCELEROMETER_ROTATION, 0)
+            android.provider.Settings.System.putInt(cr, android.provider.Settings.System.USER_ROTATION, want)
+        }
+        // wait (up to 1.5 s) for the turn, so the stream's size is measured after it
+        val d = ctx.getSystemService(DisplayManager::class.java).getDisplay(android.view.Display.DEFAULT_DISPLAY)
+        for (i in 0 until 15) { if (d?.rotation == want) break; Thread.sleep(100) }
+    }
+
+    fun restore(ctx: Context) {
+        val prefs = ctx.getSharedPreferences("bikescreen", Context.MODE_PRIVATE)
+        val before = prefs.getString(KEY, null)?.split(',')?.mapNotNull { it.toIntOrNull() }?.takeIf { it.size == 2 } ?: return
+        if (android.provider.Settings.System.canWrite(ctx)) runCatching {
+            val cr = ctx.contentResolver
+            android.provider.Settings.System.putInt(cr, android.provider.Settings.System.USER_ROTATION, before[1])
+            android.provider.Settings.System.putInt(cr, android.provider.Settings.System.ACCELEROMETER_ROTATION, before[0])
+        }
+        prefs.edit().remove(KEY).apply()
     }
 }
 

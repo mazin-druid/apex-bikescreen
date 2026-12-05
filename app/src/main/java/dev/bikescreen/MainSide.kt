@@ -92,6 +92,7 @@ class MainLinkService : Service() {
             (if (hasLocation()) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
         startForeground(1, serviceNotification("Starting…"), type)
         MainState.running = true
+        if (!MirrorService.running) PhoneRotation.restore(this) // casting that ended in a crash left the phone turned
         bt = getSystemService(BluetoothManager::class.java)
         saved = Saved(this)
 
@@ -171,7 +172,13 @@ class MainLinkService : Service() {
         super.onDestroy()
     }
 
+    /** Debug builds: link events in files/link.log (ColorOS hides app logs). */
+    private fun dlog(msg: String) {
+        if (BuildConfig.DEBUG) runCatching { java.io.File(filesDir, "link.log").appendText("${System.currentTimeMillis() % 10_000_000} $msg\n") }
+    }
+
     private fun status(text: String) {
+        dlog("status: $text")
         MainState.status = text
         MainState.changed()
         getSystemService(NotificationManager::class.java).notify(1, serviceNotification(text))
@@ -235,6 +242,7 @@ class MainLinkService : Service() {
         gattId = s.id
         MainState.connectingId = s.id
         status("Connecting to ${s.name}…")
+        dlog("connect ${s.device.address} rssi=${s.rssi} age=${SystemClock.elapsedRealtime() - s.seenAt}")
         val g = s.device.connectGatt(this, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
         gatt = g
         updateScan()
@@ -292,6 +300,7 @@ class MainLinkService : Service() {
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             handler.post {
+                dlog("state status=$status new=$newState current=${g === gatt}")
                 if (g !== gatt) return@post
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
                     if (!g.requestMtu(247)) g.discoverServices()
@@ -309,11 +318,12 @@ class MainLinkService : Service() {
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
-            handler.post { if (g === gatt) subscribe(g) }
+            handler.post { dlog("services status=$status found=${g.getService(Protocol.SERVICE) != null}"); if (g === gatt) subscribe(g) }
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
             handler.post {
+                dlog("subscribed status=$status")
                 if (g !== gatt) return@post
                 when {
                     status == BluetoothGatt.GATT_SUCCESS -> { // subscribed: start the handshake (see Link)
@@ -350,6 +360,7 @@ class MainLinkService : Service() {
     private fun received(g: BluetoothGatt, value: ByteArray) {
         val l = link
         if (l == null) {
+            dlog("handshake reply ${value.size} bytes")
             val k = bikeKey ?: return
             if (value.size != 33 || value[0] != Link.REPLY) return
             val nb = value.copyOfRange(1, 17)
