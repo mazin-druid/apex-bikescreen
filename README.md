@@ -12,6 +12,7 @@ Free, open source (GPL-3.0), no account, no subscription, no ads.
   monthly totals.
 - **Just this phone:** one phone on the handlebar? Start ride opens Google Maps with a small
   speed / lean / time bubble, and the ride is still recorded.
+- **Lock touch for rain:** the bike screen ignores raindrops; hold a volume button to unlock.
 - Light by day, dark at night; the phones talk over their own Bluetooth and Wi-Fi link (no internet,
   no SIM needed on the bike phone).
 

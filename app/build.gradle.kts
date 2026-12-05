@@ -13,8 +13,8 @@ android {
         applicationId = "dev.bikescreen"
         minSdk = 31 // Android 12+
         targetSdk = 36
-        versionCode = 59
-        versionName = "0.58.0"
+        versionCode = 60
+        versionName = "0.58.1"
     }
 
     // Release signing key lives OUTSIDE the repo (never commit it): ~/.android-keys/apex/keystore.properties

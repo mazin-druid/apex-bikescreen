@@ -3,7 +3,7 @@
 All notable changes to BikeScreen. Versions are the app's `versionName`;
 each debug APK is named `BikeScreen-v<version>-debug.apk`.
 
-## Unreleased
+## v0.58.1
 - **Lock touch, for rain:** a Control Center tile on the bike screen. While locked the screen ignores
   every touch (turns, speed and music keep updating). Hold a volume button to unlock; a short
   press still changes the volume.
