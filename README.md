@@ -23,6 +23,7 @@ Ride data in these is a demo.
 ![Ride report: personal bests, route, speed and height, fuel, lean](docs/screenshots/ride_report.png)
 ![Commute stats: weekly totals, fuel, same trip as usual](docs/screenshots/commute_stats.png)
 ![Setup: pick a role on each phone and scan one QR code](docs/screenshots/setup.png)
+![Lock touch for rain: hold a volume button to unlock](docs/screenshots/rain_lock.png)
 
 ## Install
 1. Download `Apex-v….apk` from [Releases](../../releases) on **both** phones (Android 12 or newer).
@@ -57,6 +58,15 @@ VPN off while riding.
 
 Nothing leaves your phones except the weather on a ride report (from Open-Meteo, with your position
 rounded to about 1 km).
+
+## FAQ
+**Can the main phone be an iPhone?** No. iOS doesn't allow what Apex needs: reading Google Maps'
+directions from its notification, seeing or controlling what Spotify and other apps are playing,
+sending your taps from the bike screen into another app, and answering calls. iOS also stops apps
+running in the background quickly, so the link would drop mid-ride. Both phones need to be Android.
+
+**Can the bike phone be an Android Auto screen?** No. Google only lets certified car head units act as
+an Android Auto screen. Apex shows your phone's real Google Maps on the bike screen instead, with touch.
 
 ## Build it yourself
 `./gradlew assembleDebug` → `app/build/outputs/apk/debug/`. Only library: ZXing core (QR codes).
