@@ -23,6 +23,8 @@ object RideLog {
         val weather: String? = null,
         val stops: Int = 0, val stoppedS: Int = 0, val descent: Int = 0,
         val marks: List<RideTrack.Mark> = emptyList(),
+        val crawlS: Int = 0, val best1km: Double? = null,
+        val endLat: Double? = null, val endLon: Double? = null, val elapsedS: Int = 0, // elapsed: Start to End, stops included
     ) {
         // ponytail: minutes are whole, so a short ride's average runs high; capped at the top speed
         val avgKmh get() = if (minutes > 0) (km / (minutes / 60.0)).coerceAtMost(topKmh.toDouble()) else 0.0
@@ -45,7 +47,9 @@ object RideLog {
             j.optInt("stops"), j.optInt("stopS"), j.optInt("desc"),
             j.optJSONArray("marks")?.let { a ->
                 (0 until a.length()).map { i -> a.getJSONArray(i).let { m -> RideTrack.Mark(m.getDouble(0), m.getDouble(1), m.getInt(2) == 1) } }
-            } ?: emptyList())
+            } ?: emptyList(),
+            crawlS = j.optInt("crawlS"), best1km = j.optD("b1k"), endLat = j.optD("eLat"), endLon = j.optD("eLon"),
+            elapsedS = j.optInt("elapsed"))
     }.getOrNull()
 
     fun encode(x: Ride): String =
@@ -57,6 +61,7 @@ object RideLog {
             .putOpt("b60", x.best060).putOpt("b100", x.best0100).put("brake", x.brake).put("night", x.nightPct)
             .putOpt("lat", x.lat).putOpt("lon", x.lon).putOpt("wx", x.weather)
             .put("stops", x.stops).put("stopS", x.stoppedS).put("desc", x.descent)
+            .put("crawlS", x.crawlS).putOpt("b1k", x.best1km).putOpt("eLat", x.endLat).putOpt("eLon", x.endLon).put("elapsed", x.elapsedS)
             .putOpt("marks", x.marks.takeIf { it.isNotEmpty() }?.let { ms ->
                 JSONArray(ms.map { JSONArray(listOf(round5(it.lat), round5(it.lon), if (it.brake) 1 else 0)) })
             }).toString()
@@ -82,6 +87,7 @@ object RideLog {
             if (lean > 0 && lean > before.maxOf { maxOf(it.leanLeft, it.leanRight) }) "Lean $lean°" else null,
             r.best060?.let { b -> if (before.all { o -> o.best060.let { it == null || b < it } }) "0–60 in ${s(b)} s" else null },
             r.best0100?.let { b -> if (before.all { o -> o.best0100.let { it == null || b < it } }) "0–100 in ${s(b)} s" else null },
+            r.best1km?.let { b -> if (before.all { o -> o.best1km.let { it == null || b < it } }) "Fastest km in ${b.toInt()} s" else null },
             if (r.km >= 1 && r.km > before.maxOf { it.km }) "Longest ride ${s(r.km)} km" else null,
             if (r.climb >= 50 && r.climb > before.maxOf { it.climb }) "Most climbing ${r.climb} m" else null,
         )
@@ -99,8 +105,40 @@ object RideLog {
     /** "1.2 L  ·  ₹126" for [km], in the phone's currency. Uses today's price, not the price on the ride's day. */
     fun fuelText(km: Double, kmpl: Double, price: Double): String {
         val litres = km / kmpl
-        val money = java.text.NumberFormat.getCurrencyInstance().apply { maximumFractionDigits = 0 }.format(litres * price)
-        return String.format(java.util.Locale.getDefault(), "%.1f L  ·  %s", litres, money)
+        return String.format(java.util.Locale.getDefault(), "%.1f L  ·  %s", litres, money(litres * price))
+    }
+
+    /** Whole money in the phone's currency, e.g. "₹1,240". */
+    fun money(x: Double): String = java.text.NumberFormat.getCurrencyInstance().apply { maximumFractionDigits = 0 }.format(x)
+
+    /**
+     * The usual time for this trip: earlier rides that started and ended within 300 m of this one's
+     * start and end and were about as long (so loops from home don't count as one trip).
+     * Returns (median Start-to-End seconds, how many trips), or null under 2 earlier trips.
+     */
+    fun usualTrip(r: Ride, all: List<Ride>): Pair<Int, Int>? {
+        val la = r.lat ?: return null; val lo = r.lon ?: return null
+        val ela = r.endLat ?: return null; val elo = r.endLon ?: return null
+        if (r.elapsedS <= 0) return null
+        val same = all.filter { o ->
+            o.start < r.start && o.elapsedS > 0 && kotlin.math.abs(o.km - r.km) <= maxOf(1.0, r.km * 0.25) &&
+                o.lat != null && o.lon != null && o.endLat != null && o.endLon != null &&
+                RideTrack.distance(la, lo, o.lat, o.lon) < 300 && RideTrack.distance(ela, elo, o.endLat, o.endLon) < 300
+        }
+        if (same.size < 2) return null
+        val t = same.map { it.elapsedS }.sorted()
+        return t[t.size / 2] to same.size
+    }
+
+    /** Days in a row with a ride, up to today (a streak still counts until a day without riding ends). */
+    fun streakDays(starts: List<Long>, now: Long = System.currentTimeMillis()): Int {
+        val tz = java.util.TimeZone.getDefault()
+        fun day(t: Long) = (t + tz.getOffset(t)) / 86_400_000L
+        val days = starts.map { day(it) }.toSet()
+        var d = day(now); if (d !in days) d--
+        var n = 0
+        while (d in days) { n++; d-- }
+        return n
     }
 
     fun all(ctx: Context): List<Ride> = runCatching { file(ctx).readLines().mapNotNull { decode(it) } }.getOrDefault(emptyList())

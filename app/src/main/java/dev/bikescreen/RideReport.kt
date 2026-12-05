@@ -221,41 +221,9 @@ object RideReport {
                 stat(if (ride.stoppedS < 60) "${ride.stoppedS} s" else "${ride.stoppedS / 60} min", "Stopped")) else null,
             if (ride.climb > 0 || ride.descent > 0) row(stat("${ride.climb} m", "Climbed"), stat("${ride.descent} m", "Descended")) else null,
         )
-        rows.forEach { content.addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ctx.dp(10) }) }
-
-        // lean: the bike-only number, as the hero
-        if (ride.leanLeft + ride.leanRight > 0) {
-            content.addView(LinearLayout(ctx).apply {
-                orientation = LinearLayout.VERTICAL
-                background = ctx.rounded(Palette.CARD, 24)
-                setPadding(ctx.dp(20), ctx.dp(16), ctx.dp(20), ctx.dp(16))
-                addView(ctx.text(13f, Palette.DIM).apply { text = "Max lean" })
-                addView(LinearLayout(ctx).apply {
-                    addView(ctx.text(44f, bold = true).apply { text = "${ride.leanLeft}°"; gravity = Gravity.START }, LinearLayout.LayoutParams(0, -2, 1f))
-                    addView(ctx.text(44f, bold = true).apply { text = "${ride.leanRight}°"; gravity = Gravity.END }, LinearLayout.LayoutParams(0, -2, 1f))
-                })
-                addView(LinearLayout(ctx).apply {
-                    addView(ctx.text(13f, Palette.DIM).apply { text = "left · ${ride.cornersL} corners" }, LinearLayout.LayoutParams(0, -2, 1f))
-                    addView(ctx.text(13f, Palette.DIM).apply { text = "right · ${ride.cornersR} corners"; gravity = Gravity.END }, LinearLayout.LayoutParams(0, -2, 1f))
-                })
-            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ctx.dp(10) })
-        }
-
-        // highlights: one line each, only what was measured
-        val per100 = if (ride.km >= 1) ride.harsh * 100 / ride.km else null
-        val smoother = all.filter { it.start != ride.start }.let { o -> if (o.size >= 3) o.count { it.smooth < ride.smooth } * 100 / o.size else null }
-        val lines = listOfNotNull(
-            "Smoothness" to "${ride.smooth}" + (smoother?.let { "  ·  smoother than $it% of your rides" } ?: ""),
-            ride.best060?.let { "0–60 km/h" to "${f1(it)} s" },
-            ride.best0100?.let { "0–100 km/h" to "${f1(it)} s" },
-            (ride.brake >= 5).takeIf { it }?.let { "Hardest stop" to "${f1(ride.brake / 3.6 / 9.81)} g" },
-            per100?.let { "Harsh moments" to "${ride.harsh}  ·  ${f1(it)} per 100 km" + if (track.size >= 2 && ride.marks.isNotEmpty()) "  ·  on the map" else "" },
-            ride.maxAlt?.let { "Highest point" to "$it m above sea" },
-            (ride.hardestCorner > 0).takeIf { it }?.let { "Hardest corner" to "${ride.hardestCorner}°" + if (track.size >= 2 && ride.cornerLat != null) "  ·  on the map" else "" },
-            (ride.nightPct > 0).takeIf { it }?.let { "After dark" to "${ride.nightPct}% of the ride" },
-            (ride.km >= 0.1).takeIf { it }?.let { "Fuel" to (RideLog.fuel(ctx)?.let { (k, p) -> RideLog.fuelText(ride.km, k, p) } ?: "Tap to set your mileage") },
-        )
-        content.addView(LinearLayout(ctx).apply {
+        fun header(t: String) = content.addView(ctx.text(15f, Palette.DIM, bold = true).apply { text = t; setPadding(ctx.dp(6), ctx.dp(24), 0, 0) })
+        /** One card of "label → value" lines; Fuel opens the mileage box. */
+        fun linesCard(lines: List<Pair<String, String>>) = content.addView(LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = ctx.rounded(Palette.CARD, 24)
             setPadding(ctx.dp(20), ctx.dp(8), ctx.dp(20), ctx.dp(8))
@@ -272,6 +240,64 @@ object RideReport {
                 if (i < lines.size - 1) addView(View(ctx).apply { setBackgroundColor(Palette.HAIRLINE) }, LinearLayout.LayoutParams(-1, 1))
             }
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ctx.dp(10) })
+        fun mins(s: Int) = if (s < 60) "$s s" else "${(s + 30) / 60} min"
+
+        // TRIP: getting there (commuters first)
+        header("Trip")
+        rows.forEach { content.addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ctx.dp(10) }) }
+        val usual = RideLog.usualTrip(ride, all)
+        val traffic = ride.crawlS + ride.stoppedS
+        linesCard(listOfNotNull(
+            usual?.let { (u, n) ->
+                val diff = (u - ride.elapsedS + 30) / 60
+                "Same trip" to "${mins(ride.elapsedS)}  ·  " + when {
+                    diff >= 1 -> "$diff min faster than usual"
+                    diff <= -1 -> "${-diff} min slower than usual"
+                    else -> "your usual time"
+                } + " ($n trips)"
+            },
+            (traffic >= 60).takeIf { it }?.let { "In traffic" to "${mins(traffic)} under ${RideTrack.CRAWL_KMH} km/h" },
+            (ride.km >= 0.1).takeIf { it }?.let { "Fuel" to (RideLog.fuel(ctx)?.let { (k, p) -> RideLog.fuelText(ride.km, k, p) } ?: "Tap to set your mileage") },
+            ride.maxAlt?.let { "Highest point" to "$it m above sea" },
+            (ride.nightPct > 0).takeIf { it }?.let { "After dark" to "${ride.nightPct}% of the ride" },
+        ))
+
+        // RIDING: how it was ridden
+        header("Riding")
+        if (ride.leanLeft + ride.leanRight > 0) {
+            content.addView(LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                background = ctx.rounded(Palette.CARD, 24)
+                setPadding(ctx.dp(20), ctx.dp(16), ctx.dp(20), ctx.dp(16))
+                addView(ctx.text(13f, Palette.DIM).apply { text = "Max lean" })
+                addView(LinearLayout(ctx).apply {
+                    addView(ctx.text(44f, bold = true).apply { text = "${ride.leanLeft}°"; gravity = Gravity.START }, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(ctx.text(44f, bold = true).apply { text = "${ride.leanRight}°"; gravity = Gravity.END }, LinearLayout.LayoutParams(0, -2, 1f))
+                })
+                addView(LinearLayout(ctx).apply {
+                    addView(ctx.text(13f, Palette.DIM).apply { text = "left · ${ride.cornersL} corners" }, LinearLayout.LayoutParams(0, -2, 1f))
+                    addView(ctx.text(13f, Palette.DIM).apply { text = "right · ${ride.cornersR} corners"; gravity = Gravity.END }, LinearLayout.LayoutParams(0, -2, 1f))
+                })
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ctx.dp(10) })
+        }
+        val per100 = if (ride.km >= 1) ride.harsh * 100 / ride.km else null
+        val smoother = all.filter { it.start != ride.start }.let { o -> if (o.size >= 3) o.count { it.smooth < ride.smooth } * 100 / o.size else null }
+        val corners = ride.cornersL + ride.cornersR
+        linesCard(listOfNotNull(
+            "Smoothness" to "${ride.smooth}" + (smoother?.takeIf { it > 0 }?.let { "  ·  smoother than $it% of your rides" } ?: ""),
+            per100?.let { "Harsh moments" to "${ride.harsh}  ·  ${f1(it)} per 100 km" + if (track.size >= 2 && ride.marks.isNotEmpty()) "  ·  on the map" else "" },
+            (corners > 0 && ride.km >= 1).takeIf { it }?.let { "Corners" to "$corners  ·  ${f1(corners / ride.km)} per km" },
+            (ride.hardestCorner > 0).takeIf { it }?.let { "Hardest corner" to "${ride.hardestCorner}°" + if (track.size >= 2 && ride.cornerLat != null) "  ·  on the map" else "" },
+            (ride.brake >= 5).takeIf { it }?.let { "Hardest stop" to "${f1(ride.brake / 3.6 / 9.81)} g" },
+        ))
+
+        // RECORDS: the fast numbers, only when measured
+        val records = listOfNotNull(
+            ride.best1km?.let { s -> "Fastest km" to (if (s >= 60) String.format(java.util.Locale.getDefault(), "%d:%02d", s.toInt() / 60, s.toInt() % 60) else "${s.toInt()} s") + "  ·  ${(3600 / s).toInt()} km/h" },
+            ride.best060?.let { "0–60 km/h" to "${f1(it)} s" },
+            ride.best0100?.let { "0–100 km/h" to "${f1(it)} s" },
+        )
+        if (records.isNotEmpty()) { header("Records"); linesCard(records) }
 
         // quiet brand line (shows on the shared image)
         content.addView(ctx.text(13f, Palette.DIM).apply { text = "Recorded with Apex"; gravity = Gravity.CENTER; setPadding(0, ctx.dp(18), 0, 0) })
@@ -318,23 +344,35 @@ object RideReport {
             text = "No rides yet. Tap Start ride on the dashboard, or start a route in Google Maps: the ride is recorded until you end it."
         })
         else {
-            // totals and streaks
+            // totals: this week (last 7 days) and this calendar month, fuel spent, streak, longest
             val now = java.util.Calendar.getInstance()
             val month = rides.filter { java.util.Calendar.getInstance().apply { timeInMillis = it.start }.let { c -> c.get(java.util.Calendar.MONTH) == now.get(java.util.Calendar.MONTH) && c.get(java.util.Calendar.YEAR) == now.get(java.util.Calendar.YEAR) } }
-            val week = rides.count { System.currentTimeMillis() - it.start < 7 * 86_400_000L }
-            val longest = rides.maxOf { it.km }
+            val week = rides.filter { System.currentTimeMillis() - it.start < 7 * 86_400_000L }
+            fun n(l: List<RideLog.Ride>) = if (l.size == 1) "1 ride" else "${l.size} rides"
+            val monthMin = month.sumOf { it.minutes }
+            val streak = RideLog.streakDays(rides.map { it.start })
             fun tot(v: String, l: String) = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 background = ctx.rounded(Palette.CARD, 20)
                 setPadding(ctx.dp(14), ctx.dp(12), ctx.dp(14), ctx.dp(12))
                 addView(ctx.text(22f, bold = true, lines = 1).apply { text = v })
-                addView(ctx.text(12f, Palette.DIM, lines = 1).apply { text = l })
+                addView(ctx.text(12f, Palette.DIM, lines = 2).apply { text = l })
             }
-            list.addView(LinearLayout(ctx).apply {
-                addView(tot("${month.sumOf { it.km }.toInt()} km", "This month"), LinearLayout.LayoutParams(0, -2, 1f))
-                addView(tot("$week", "Rides this week"), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ctx.dp(8) })
-                addView(tot("${longest.toInt()} km", "Longest ride"), LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ctx.dp(8) })
-            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ctx.dp(16) })
+            val tiles = listOfNotNull(
+                tot("${week.sumOf { it.km }.toInt()} km", "This week  ·  ${n(week)}"),
+                tot("${month.sumOf { it.km }.toInt()} km", "This month  ·  ${n(month)}"),
+                tot(if (monthMin >= 60) String.format(java.util.Locale.getDefault(), "%.1f h", monthMin / 60.0) else "$monthMin min", "Riding this month"),
+                RideLog.fuel(ctx)?.let { (k, p) -> tot(RideLog.money(month.sumOf { it.km } / k * p), "Fuel this month") },
+                if (streak >= 2) tot("$streak days", "Riding streak") else null,
+                tot("${rides.maxOf { it.km }.toInt()} km", "Longest ride"),
+            )
+            tiles.chunked(3).forEach { rowTiles ->
+                list.addView(LinearLayout(ctx).apply {
+                    rowTiles.forEachIndexed { i, t -> addView(t, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) marginStart = ctx.dp(8) }) }
+                    repeat(3 - rowTiles.size) { addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f).apply { marginStart = ctx.dp(8) }) }
+                }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = ctx.dp(8) })
+            }
+            list.addView(View(ctx), LinearLayout.LayoutParams(-1, ctx.dp(8)))
         }
         rides.forEach { r ->
             list.addView(ctx.card(vertical = false).apply {

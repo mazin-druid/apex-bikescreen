@@ -3,6 +3,17 @@
 All notable changes to BikeScreen. Versions are the app's `versionName`;
 each debug APK is named `BikeScreen-v<version>-debug.apk`.
 
+## v0.58.0
+- **Stats for commuters, everyday riders and enthusiasts.** The ride report is split into Trip,
+  Riding and Records; empty sections hide.
+  - **Trip:** "Same trip": a ride that starts and ends where earlier ones did (and is about as long)
+    shows "21 min · 5 min faster than usual" against their usual time. **In traffic:** minutes
+    under 15 km/h, stops included. Fuel, highest point, after dark.
+  - **Riding:** lean, smoothness, harsh moments, **corners per km**, hardest corner and stop.
+  - **Records:** **fastest km**, 0-60, 0-100. Fastest km is also a personal best.
+- **Rides list totals:** this week and this month (km and rides), riding hours this month, fuel
+  spent this month (once mileage is set), riding streak in days, longest ride.
+
 ## v0.57.0
 - **Personal bests.** A ride that beats your earlier rides says so: top speed, lean, 0-60, 0-100,
   longest ride, most climbing. On the bike's end-of-ride card ("New best: ...") and at the top of

@@ -32,10 +32,13 @@ class RideTrack {
     var movingMs = 0L; private set
     var stops = 0; private set
     var stoppedMs = 0L; private set
+    var crawlMs = 0L; private set              // moving, but under 15 km/h: traffic
+    var best1kmS: Double? = null; private set  // quickest 1000 m, from the speed stream
     val marks = ArrayList<Mark>()
 
     val meters get() = if (gpsMeters > 50) gpsMeters else speedMeters
     val start get() = points.firstOrNull()
+    val end get() = last
 
     private var last: Pt? = null
     private var altRef: Double? = null
@@ -75,6 +78,7 @@ class RideTrack {
     private var launchT: Long? = null
     private var launchPeak = 0
     private var stopSince: Long? = null
+    private val kmWindow = ArrayDeque<Pair<Long, Double>>() // (time, metres so far) for the fastest km
     private var hasMoved = false
 
     /** Speed once a second (t in ms). */
@@ -87,7 +91,12 @@ class RideTrack {
                 last?.let { if (sunAltitude(it.lat, it.lon, System.currentTimeMillis()) < -6) nightMs += dt }
             }
             if (t - lastT <= 2_000) hardestBrake = maxOf(hardestBrake, (lastKmh - kmh) * 1000.0 / dt)
+            if (kmh >= RideStats.MOVING_KMH && kmh < CRAWL_KMH) crawlMs += dt
         }
+        // fastest km: keep the latest start that's still 1000 m back
+        kmWindow.addLast(t to speedMeters)
+        while (kmWindow.size > 1 && speedMeters - kmWindow[1].second >= 1000) kmWindow.removeFirst()
+        kmWindow.first().let { (t0, m0) -> if (speedMeters - m0 >= 1000) { val s = (t - t0) / 1000.0; best1kmS = minOf(best1kmS ?: s, s) } }
         // stops: standing 3 s or more between moving (not the wait before setting off or after arriving)
         if (kmh >= RideStats.MOVING_KMH) {
             stopSince?.let { s -> if (t - s >= 3_000) { stops++; stoppedMs += t - s } }
@@ -124,6 +133,7 @@ class RideTrack {
     companion object {
         const val ALT_SMOOTH = 0.25
         const val ALT_STEP = 8.0
+        const val CRAWL_KMH = 15
 
         fun distance(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
             val r = 6_371_000.0

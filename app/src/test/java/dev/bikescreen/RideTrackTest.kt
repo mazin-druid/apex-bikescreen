@@ -85,3 +85,32 @@ class PersonalBestsTest {
 
     @org.junit.Test fun fuel() = org.junit.Assert.assertTrue(RideLog.fuelText(40.0, 40.0, 105.0).replace(',', '.').startsWith("1.0 L"))
 }
+
+class EveryoneStatsTest {
+    @org.junit.Test fun fastestKmAndCrawl() {
+        val t = RideTrack()
+        // 2 min crawling at 10 km/h, then 36 km/h (10 m/s) for 3 min
+        (0 until 120).forEach { t.speed(10, it * 1000L) }
+        (120 until 300).forEach { t.speed(36, it * 1000L) }
+        org.junit.Assert.assertEquals(100.0, t.best1kmS!!, 1.0)
+        org.junit.Assert.assertEquals(119_000L, t.crawlMs)
+    }
+
+    private fun trip(start: Long, elapsed: Int, km: Double = 12.0, endLat: Double = 12.10) =
+        RideLog.Ride(start, 20, 60, 90, 0, 0, 0, km = km, lat = 12.0, lon = 77.0, endLat = endLat, endLon = 77.1, elapsedS = elapsed)
+
+    @org.junit.Test fun usualTrip() {
+        val earlier = listOf(trip(1, 1500), trip(2, 1440), trip(3, 1620), trip(4, 1000, km = 30.0), trip(5, 900, endLat = 12.5))
+        val today = trip(10, 1200)
+        // only the three matching trips count (other length, other end don't): median 1500 s
+        org.junit.Assert.assertEquals(1500 to 3, RideLog.usualTrip(today, earlier + today))
+        org.junit.Assert.assertNull(RideLog.usualTrip(today, listOf(trip(1, 1500), today)))
+    }
+
+    @org.junit.Test fun streak() {
+        val day = 86_400_000L
+        val now = 100 * day + day / 2
+        org.junit.Assert.assertEquals(3, RideLog.streakDays(listOf(now - day, now - 2 * day, now - 3 * day, now - 5 * day), now))
+        org.junit.Assert.assertEquals(0, RideLog.streakDays(listOf(now - 2 * day), now))
+    }
+}

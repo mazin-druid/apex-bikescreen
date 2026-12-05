@@ -39,7 +39,7 @@ class RideRecorder {
     }
 
     /** Stops; the ride to save, or null if it had under a minute of moving. */
-    fun end(): Pair<RideLog.Ride, List<RideTrack.Pt>>? {
+    fun end(now: Long = System.currentTimeMillis()): Pair<RideLog.Ride, List<RideTrack.Pt>>? {
         if (!recording) return null
         recording = false
         val st = stats
@@ -54,6 +54,7 @@ class RideRecorder {
             nightPct = if (tr.movingMs > 0) (tr.nightMs * 100 / tr.movingMs).toInt() else 0,
             lat = tr.start?.lat, lon = tr.start?.lon,
             stops = tr.stops, stoppedS = (tr.stoppedMs / 1000).toInt(), descent = tr.descent.toInt(),
-            marks = ArrayList(tr.marks)) to ArrayList(tr.points)
+            marks = ArrayList(tr.marks), crawlS = (tr.crawlMs / 1000).toInt(), best1km = tr.best1kmS,
+            endLat = tr.end?.lat, endLon = tr.end?.lon, elapsedS = ((now - start) / 1000).toInt()) to ArrayList(tr.points)
     }
 }
