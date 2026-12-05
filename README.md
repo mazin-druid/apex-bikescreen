@@ -64,8 +64,8 @@ There is no Bluetooth pairing in Android settings: the QR code does everything.
 screen. Turn on Notification access (Maps turns and music), Touch control, and Battery unrestricted.
 - **Touch control greyed out?** Android blocks it for downloaded apps at first. Go to
   *Settings → Apps → Apex → ⋮ (top right) → Allow restricted settings*, then try again.
-- **Live map on the bike:** Setup → **Apps on the bike** → **Fix**, then choose **Share entire
-  screen** and **Start**. You do this at the start of each ride.
+- **Live map on the bike:** Setup → **Apps on the bike** → **Fix**, then tap **Start** (or **Share
+  screen**) on the screen-recording prompt. You do this at the start of each ride.
 
 **Start riding:** start navigation in Google Maps on the main phone. The bike screen shows the
 turns, and the ride starts recording by itself.
