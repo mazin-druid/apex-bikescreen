@@ -40,6 +40,9 @@ internal enum class Daylight(
             5, 6, 17, 18, 19 -> DUSK
             else -> NIGHT
         }
+
+        /** The bike screen's look: light from 7:00 until 18:00, dark the rest of the time. */
+        fun uiDark(): Boolean = forced?.let { it != DAY } ?: (Calendar.getInstance().get(Calendar.HOUR_OF_DAY) !in 7..17)
     }
 }
 

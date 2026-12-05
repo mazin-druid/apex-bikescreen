@@ -23,7 +23,7 @@ import kotlin.math.sin
 
 internal const val INK = 0xFF0A0B0D.toInt()
 
-/** Cel-shaded speed ring: flat fill, hard drop shadow, thick ink outline. Springs to each new value. */
+/** Speed ring, ColorOS style: soft track, round-ended progress, hairline edge. Springs to each new value. */
 internal class SpeedGauge(ctx: Context) : View(ctx) {
     /** Green while riding smoothly; flashes amber on a harsh moment. */
     var tone = Palette.GREEN
@@ -36,13 +36,13 @@ internal class SpeedGauge(ctx: Context) : View(ctx) {
     private val face = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.CARD }
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = INK; style = Paint.Style.STROKE }
     private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF2E333A.toInt(); style = Paint.Style.STROKE; strokeCap = Paint.Cap.BUTT
+        color = Palette.RAISED; style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND
     }
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.BUTT }
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
     private val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = INK; style = Paint.Style.STROKE; strokeCap = Paint.Cap.BUTT
     }
-    private val tick = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF5A616B.toInt() }
+    private val tick = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.DIM; strokeCap = Paint.Cap.ROUND }
     private val box = RectF()
 
     fun setSpeed(kmh: Int?, maxKmh: Int) {
@@ -67,9 +67,6 @@ internal class SpeedGauge(ctx: Context) : View(ctx) {
         val start = 135f
         val sweep = 270f
 
-        // hard drop shadow under the whole dial (cel style: offset, no blur)
-        face.color = INK
-        c.drawCircle(cx + 3 * d, cy + 4 * d, size / 2f - outline, face)
         face.color = Palette.CARD
         c.drawCircle(cx, cy, size / 2f - outline, face)
 
@@ -90,19 +87,14 @@ internal class SpeedGauge(ctx: Context) : View(ctx) {
         }
 
         if (shown > 0.002f) {
-            // the "cel" fill: a darker band offset inward reads as a painted shadow
-            shadow.strokeWidth = stroke
-            shadow.alpha = 110
-            box.offset(2 * d, 3 * d)
-            c.drawArc(box, start, sweep * shown, false, shadow)
-            box.offset(-2 * d, -3 * d)
             fill.color = tone
             fill.strokeWidth = stroke
             c.drawArc(box, start, sweep * shown, false, fill)
         }
 
-        // thick ink outline: the 90s animation-cel edge
-        ink.strokeWidth = outline
+        // hairline edge, so the dial holds its shape on a white card too
+        ink.color = Palette.HAIRLINE
+        ink.strokeWidth = d
         c.drawCircle(cx, cy, size / 2f - outline / 2f, ink)
     }
 }

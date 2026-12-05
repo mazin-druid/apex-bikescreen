@@ -317,7 +317,7 @@ class BikeActivity : Activity() {
         super.onCreate(savedInstanceState)
         PowerMode.load(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        Palette.use(this, forceDark = true) // a riding display: always dark, whatever the phone's theme
+        Palette.use(Daylight.uiDark()) // light by day, dark after sunset, whatever the phone's own theme
         applyPalette()
         preferFastestRefresh()
         AppStore.init(this)
@@ -340,6 +340,19 @@ class BikeActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        rebuild()
+    }
+
+    /** Day or night by the clock: switch the whole screen over, keeping whatever app is open. */
+    private fun followDaylight() {
+        if (Daylight.uiDark() == Palette.dark) return
+        Palette.use(Daylight.uiDark())
+        applyPalette()
+        rebuild()
+    }
+
+    /** Build every view again (turned sideways, or day/night), then reopen what was showing. */
+    private fun rebuild() {
         val wasOpen = openPkg
         val launcherOpen = ::launcher.isInitialized && launcher.visibility == View.VISIBLE
         build()
@@ -366,6 +379,7 @@ class BikeActivity : Activity() {
             hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
             systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
+        followDaylight()
         main.removeCallbacks(rideTick); main.post(rideTick)
         started = true
         startLeanSensors()
@@ -444,13 +458,14 @@ class BikeActivity : Activity() {
     /** A raised "key": solid fill with a faint top-light, like a backlit button. */
     private fun keyBg(color: Int, radius: Int = 20): LayerDrawable {
         val base = rounded(color, radius)
+        if (!Palette.dark) return LayerDrawable(arrayOf(base)) // by day: flat, like ColorOS cards
         val gloss = GradientDrawable(
             GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x14FFFFFF, 0x00FFFFFF, 0x10000000)
         ).apply { cornerRadius = dp(radius).toFloat() }
         return LayerDrawable(arrayOf(base, gloss))
     }
 
-    private fun roundButton(kind: String, diameter: Int = 56, bg: Int = 0xCC20242B.toInt(), action: () -> Unit): View =
+    private fun roundButton(kind: String, diameter: Int = 56, bg: Int = Palette.RAISED, action: () -> Unit): View =
         Icon(this, kind).apply {
             background = keyBg(bg, diameter / 2)
             setPadding(dp(diameter / 4), dp(diameter / 4), dp(diameter / 4), dp(diameter / 4))
@@ -610,11 +625,11 @@ class BikeActivity : Activity() {
             includeFontPadding = false
             letterSpacing = -0.02f
             gravity = Gravity.CENTER
-            setShadowLayer(0.01f, dp(2).toFloat(), dp(3).toFloat(), 0xFF0A0B0D.toInt())
+            setShadowLayer(0.01f, dp(2).toFloat(), dp(3).toFloat(), if (Palette.dark) 0xFF0A0B0D.toInt() else 0)
         }
         gauge = SpeedGauge(this)
         smoothScore = text(16f, Palette.GREEN, bold = true, lines = 1).apply {
-            setShadowLayer(0.01f, dp(2).toFloat(), dp(2).toFloat(), 0xFF0A0B0D.toInt())
+            setShadowLayer(0.01f, dp(2).toFloat(), dp(2).toFloat(), if (Palette.dark) 0xFF0A0B0D.toInt() else 0)
         }
         smoothCaption = text(13f, Palette.DIM, lines = 1)
 
@@ -622,7 +637,7 @@ class BikeActivity : Activity() {
         navDist = text(if (landscape) 60f else 70f, Palette.INK, bold = true, lines = 1).apply {
             letterSpacing = -0.03f; includeFontPadding = false
         }
-        navInstruction = text(22f, 0xDD0C0E11.toInt(), lines = 3)
+        navInstruction = text(22f, Palette.INK, lines = 3)
         navImage = android.widget.ImageView(this).apply {
             scaleType = android.widget.ImageView.ScaleType.FIT_CENTER
             visibility = View.GONE
@@ -736,7 +751,7 @@ class BikeActivity : Activity() {
                 smoothBox = this
                 visibility = View.GONE // shown only while moving (see rideTick)
                 orientation = LinearLayout.VERTICAL
-                background = rounded(0xE6121519.toInt(), 12)
+                background = rounded(Palette.GLASS, 12)
                 setPadding(dp(10), dp(4), dp(10), dp(4))
                 minimumWidth = dp(92) // room for "smooth" even when the score is short
                 addView(smoothScore); addView(smoothCaption)
@@ -835,7 +850,7 @@ class BikeActivity : Activity() {
      */
     @android.annotation.SuppressLint("ClickableViewAccessibility")
     private fun splitBar(pane: View): View {
-        val grip = View(this).apply { background = rounded(0x66FFFFFF, 3) }
+        val grip = View(this).apply { background = rounded(Palette.DIM, 3) }
         return FrameLayout(this).apply {
             contentDescription = "Drag to resize"
             addView(grip, if (landscape) FrameLayout.LayoutParams(dp(5), dp(44), Gravity.CENTER)
@@ -852,7 +867,7 @@ class BikeActivity : Activity() {
                     // the bar sits before the music side: moving toward the panel grows the music
                     android.view.MotionEvent.ACTION_MOVE -> setPaneSize(pane, fromSize + (from - at).toInt())
                     android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> {
-                        grip.background = rounded(0x66FFFFFF, 3)
+                        grip.background = rounded(Palette.DIM, 3)
                         val px = if (landscape) pane.width else pane.height
                         getSharedPreferences("bikescreen", MODE_PRIVATE).edit()
                             .putFloat(if (landscape) "splitLand" else "splitPort", px / resources.displayMetrics.density).apply()
@@ -1044,7 +1059,7 @@ class BikeActivity : Activity() {
         // speed rides as a small badge over the app (see stageCell), so the rail keeps room for all six keys
         railSpeed = text(16f, Palette.TEXT, bold = true, lines = 1).apply {
             gravity = Gravity.CENTER
-            background = rounded(0xD9121519.toInt(), 14)
+            background = rounded(Palette.GLASS, 14)
             setPadding(dp(12), dp(5), dp(12), dp(5))
             elevation = dp(4).toFloat()
         }
@@ -1107,7 +1122,7 @@ class BikeActivity : Activity() {
         }
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xF60C0E11.toInt())
+            setBackgroundColor(Palette.BG)
             addView(header, LinearLayout.LayoutParams(-1, -2))
             addView(hint, LinearLayout.LayoutParams(-1, -2))
             addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -1268,8 +1283,10 @@ class BikeActivity : Activity() {
     // ---------- the ride game: smooth riding scores, speed never does ----------
 
     /** Once a second: feed the speed into the stats and react to what happened. */
+    private var ticks = 0
     private val rideTick = object : Runnable {
         override fun run() {
+            if (++ticks % 60 == 0) followDaylight() // once a minute: day/night by the clock
             BikeState.speed?.takeIf { recording }?.let { kmh ->
                 when (recorder.tick(kmh, android.os.SystemClock.elapsedRealtime())) {
                     RideStats.Event.HARSH_ACCEL, RideStats.Event.HARSH_BRAKE -> {
@@ -1419,7 +1436,7 @@ class BikeActivity : Activity() {
                 val m = dp(10); setMargins(m, m, m, m)
             })
             // lean angle: park upright and still, tap Level (only while stopped)
-            levelPill = pill("Level lean", 0xCC121519.toInt(), 13f, Palette.TEXT) { levelLean() }.apply {
+            levelPill = pill("Level lean", Palette.GLASS, 13f, Palette.TEXT) { levelLean() }.apply {
                 setPadding(dp(14), dp(7), dp(14), dp(7))
             }
             addView(levelPill, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.END).apply { // opposite the gauge
@@ -1501,8 +1518,8 @@ class BikeActivity : Activity() {
         val all = RideLog.all(this)
         val ride = all.firstOrNull { it.start == start } ?: return
         var v: View? = null
-        v = RideReport.build(this, ride, all) { root.removeView(v) }
-        root.addView(v, FrameLayout.LayoutParams(-1, -1))
+        v = RideReport.build(this, ride, all) { v?.pop { root.removeView(v) } }
+        root.push(v)
     }
 
     /** Ride history: totals on top, newest ride first; tap a ride for its report. Clear needs two taps. */
@@ -1546,7 +1563,7 @@ class BikeActivity : Activity() {
         wrap.addView(FrameLayout(this).apply {
             contentDescription = "All apps"
             onTap { openLauncher() }
-            addView(View(context).apply { background = rounded(0x66FFFFFF, 3) },
+            addView(View(context).apply { background = rounded(Palette.DIM, 3) },
                 FrameLayout.LayoutParams(dp(44), dp(5), Gravity.CENTER))
         }, LinearLayout.LayoutParams(-1, dp(20)))
         return wrap
@@ -1924,7 +1941,7 @@ class BikeActivity : Activity() {
             // on the live map the scene is covered: hide it (it stops drawing, saving battery) and the
             // gauge overlay with it, so nothing sits on top of the map
             roadScene.visibility = if (mapMode || turnsMode) View.GONE else View.VISIBLE
-            navDist.setTextColor(Palette.TEXT); navInstruction.setTextColor(0xE6ECEEF0.toInt())
+            navDist.setTextColor(Palette.TEXT); navInstruction.setTextColor(Palette.TEXT)
             navArrow.tint = Palette.TEXT
             val nav = s.nav
             if (nav == null) {

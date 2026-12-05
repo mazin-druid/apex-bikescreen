@@ -3,6 +3,21 @@
 All notable changes to BikeScreen. Versions are the app's `versionName`;
 each debug APK is named `BikeScreen-v<version>-debug.apk`.
 
+## v0.54.0
+- **New look, like ColorOS.** Settings-style grouped rows with switches, large titles, a blue
+  accent and a new logo, on the main phone, the bike screen and Just this phone. The phones follow
+  their own light/dark setting.
+- **The bike screen goes light by day and dark at night** (light 7:00 to 18:00), whatever the
+  bike phone's own theme.
+- **Smoother motion.** Pages glide in and out, rows sink a little when tapped, switches stretch as
+  they flip, tab icons bounce.
+- **Apex asks for Bluetooth, Wi-Fi and Location** when you open it, and again when you come back
+  after turning one off, instead of trying to connect and failing.
+- **Reconnects in 6 to 9 seconds after the bike app restarts** (was about 2 minutes). The main
+  phone now notices the bike screen advertising again and drops the dead link.
+- **Simple casting turns the main phone to match the bike screen**, so the map fills it in
+  landscape; the phone's own rotation comes back when sharing stops.
+
 ## v0.53.0
 - **Just this phone.** A third choice in "Which phone is this?": one phone on the handlebar. Start
   ride opens Google Maps with a small bubble over it showing speed, lean and ride time. Drag it

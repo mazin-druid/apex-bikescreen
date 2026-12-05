@@ -72,7 +72,7 @@ internal object Palette {
     fun use(ctx: Context, forceDark: Boolean = false) = use(forceDark ||
         (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES)
 
-    private fun use(night: Boolean) {
+    fun use(night: Boolean) {
         dark = night
         if (night) {
             BG = 0xFF000000.toInt(); CARD = 0xFF1C1C1E.toInt(); RAISED = 0xFF2C2C2E.toInt()
@@ -164,6 +164,30 @@ internal fun View.onTap(action: () -> Unit) {
         }
         false
     }
+}
+
+/**
+ * ColorOS-style entrance: glide in from a little way off and fade up, fast start and a long soft
+ * landing. Drawn on a hardware layer while it moves, so it stays smooth at 120 Hz.
+ */
+internal fun View.enter(dx: Float = 0f, dy: Float = 0f, duration: Long = 380) {
+    animate().cancel()
+    alpha = 0f; translationX = dx; translationY = dy
+    animate().alpha(1f).translationX(0f).translationY(0f).setDuration(duration)
+        .setInterpolator(Motion.arrive).withLayer().start()
+}
+
+/** Slide a full-screen panel (ride report) in from the right, like opening a page in Settings. */
+internal fun FrameLayout.push(panel: View) {
+    addView(panel, FrameLayout.LayoutParams(-1, -1))
+    panel.enter(dx = width * 0.35f, duration = 420)
+}
+
+/** ...and back out to the right, then [gone]. */
+internal fun View.pop(gone: () -> Unit) {
+    animate().cancel()
+    animate().alpha(0f).translationX(width * 0.35f).setDuration(240)
+        .setInterpolator(Motion.leave).withLayer().withEndAction(gone).start()
 }
 
 /** Pick the display's fastest refresh rate (120 Hz on the OnePlus) at the current resolution. */
@@ -458,9 +482,20 @@ internal class Row(ctx: Context, icon: String?, color: Int, label: String) : Lin
     fun summary(s: String?) = apply { summary.text = s; summary.visibility = if (s.isNullOrEmpty()) GONE else VISIBLE }
 
     /** Rows press flat (a ripple, no shrinking), like the phone's own Settings. */
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
     fun tap(action: () -> Unit) = apply {
         background = RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE), null, android.graphics.drawable.ColorDrawable(-1))
         setOnClickListener { performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY); action() }
+        // the row sinks a touch under the finger and springs back: ColorOS's press feel
+        setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN ->
+                    v.animate().scaleX(0.97f).scaleY(0.97f).setDuration(120).setInterpolator(Motion.arrive).start()
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL ->
+                    v.animate().scaleX(1f).scaleY(1f).setDuration(420).setInterpolator(Motion.spring).start()
+            }
+            false
+        }
     }
 
     /** Grey value text then a chevron, e.g. "Connected  >". */
@@ -480,7 +515,7 @@ internal class Toggle(ctx: Context) : View(ctx) {
             if (field == v) return
             field = v
             android.animation.ValueAnimator.ofFloat(pos, if (v) 1f else 0f).apply {
-                duration = 220; interpolator = Motion.arrive
+                duration = 360; interpolator = Motion.spring
                 addUpdateListener { pos = it.animatedValue as Float; invalidate() }
             }.start()
         }
@@ -493,11 +528,15 @@ internal class Toggle(ctx: Context) : View(ctx) {
 
     override fun onDraw(c: Canvas) {
         val h = height.toFloat(); val w = width.toFloat()
-        paint.color = android.animation.ArgbEvaluator().evaluate(pos, off, Palette.SIGN) as Int
+        val p = pos.coerceIn(0f, 1f)
+        paint.color = android.animation.ArgbEvaluator().evaluate(p, off, Palette.SIGN) as Int
         c.drawRoundRect(0f, 0f, w, h, h / 2, h / 2, paint)
+        // the thumb stretches mid-slide and settles round (the spring lets it overshoot a hair)
         val r = h / 2 - h * 0.1f
+        val stretch = (Math.sin(p * Math.PI) * h * 0.3).toFloat()
+        val cx = h / 2 + (w - h) * pos.coerceIn(-0.04f, 1.04f)
         paint.color = 0xFFFFFFFF.toInt()
-        c.drawCircle(h / 2 + (w - h) * pos, h / 2, r, paint)
+        c.drawRoundRect(cx - r - stretch / 2, h / 2 - r, cx + r + stretch / 2, h / 2 + r, r, r, paint)
     }
 }
 
@@ -678,8 +717,8 @@ class MainActivity : Activity() {
         val all = RideLog.all(this)
         val ride = all.firstOrNull { it.start == start } ?: return
         var v: View? = null
-        v = RideReport.build(this, ride, all) { root.removeView(v) }
-        root.addView(v, FrameLayout.LayoutParams(-1, -1))
+        v = RideReport.build(this, ride, all) { v?.pop { root.removeView(v) } }
+        root.push(v)
     }
 
     private fun page(build: LinearLayout.() -> Unit) = ScrollView(this).apply {
@@ -1027,8 +1066,8 @@ class MainActivity : Activity() {
             else RideReport.fillList(this, ridesList, all) { start ->
                 val ride = all.firstOrNull { it.start == start } ?: return@fillList
                 var v: View? = null
-                v = RideReport.build(this, ride, all) { mainRoot?.removeView(v) }
-                mainRoot?.addView(v, FrameLayout.LayoutParams(-1, -1))
+                v = RideReport.build(this, ride, all) { v?.pop { mainRoot?.removeView(v) } }
+                mainRoot?.push(v)
             }
         }
         ridesFill = { fillRides() }
@@ -1048,8 +1087,15 @@ class MainActivity : Activity() {
         }
         val tabOn = Palette.SIGN
         fun select(i: Int) {
+            val from = mainTab
             mainTab = i
             pages.forEachIndexed { j, v -> v.visibility = if (j == i) View.VISIBLE else View.GONE }
+            if (from != i) {
+                // the new page glides in from the side it sits on, the tab's icon gives a small bounce
+                pages[i].enter(dx = dp(if (i > from) 28 else -28).toFloat(), duration = 340)
+                tabIcons[i].scaleX = 0.8f; tabIcons[i].scaleY = 0.8f
+                tabIcons[i].animate().scaleX(1f).scaleY(1f).setDuration(420).setInterpolator(Motion.spring).start()
+            }
             tabs.forEachIndexed { j, t ->
                 t.setTextColor(if (j == i) tabOn else Palette.DIM)
                 tabIcons[j].tint = if (j == i) tabOn else Palette.DIM
