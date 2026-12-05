@@ -975,6 +975,7 @@ class MainActivity : Activity() {
             add(1, bluetoothNeed("Apex talks to the bike screen over Bluetooth."))
             add(2, locationNeed("Your riding speed comes from this phone's GPS, and this phone finds the bike and its Wi-Fi with Location on."))
             add(3, wifiNeed("The bike's apps and screen come over the bike's own Wi-Fi (it doesn't use your internet)."))
+            add(4, autoRotateNeed("Apex turns this phone sideways to match the bike screen, so the map fills it."))
         }
 
         val savedBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }

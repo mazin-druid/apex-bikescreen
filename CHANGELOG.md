@@ -16,6 +16,8 @@ each debug APK is named `BikeScreen-v<version>-debug.apk`.
 - **Recovers by itself when the phone's Wi-Fi blips**: 4 s with no picture means reconnect.
 - **Frosted glass, like ColorOS:** the main phone's tab bar (with a pill that glides to the tab you
   tap), the bike's Control Center, and every dialog blur what's behind them.
+- **Apex asks for Auto-rotate** on the main phone when it's off, so the phone can turn to match the
+  bike screen.
 
 ## v0.54.0
 - **New look, like ColorOS.** Settings-style grouped rows with switches, large titles, a blue

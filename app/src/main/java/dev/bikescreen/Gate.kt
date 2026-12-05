@@ -107,6 +107,23 @@ fun Activity.locationNeed(why: String) = Need(
     open = { startActivity(android.content.Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)) })
 
 /**
+ * Auto-rotate on: Simple casting turns this phone to the bike screen's shape, and Android only lets
+ * apps turn a phone that rotates. While casting Apex holds the phone itself, so it isn't asked then.
+ */
+fun Activity.autoRotateNeed(why: String) = Need(
+    "Auto-rotate on", why,
+    done = {
+        MirrorService.running || android.provider.Settings.System.getInt(contentResolver,
+            android.provider.Settings.System.ACCELEROMETER_ROTATION, 0) == 1
+    },
+    open = {
+        // with "Modify system settings" (asked for Dark while riding) Apex can switch it on itself
+        if (android.provider.Settings.System.canWrite(this)) android.provider.Settings.System.putInt(
+            contentResolver, android.provider.Settings.System.ACCELEROMETER_ROTATION, 1)
+        else startActivity(android.content.Intent(android.provider.Settings.ACTION_DISPLAY_SETTINGS))
+    })
+
+/**
  * Ask for the first missing need, at most once per return to the app. A moment late: just after
  * Apex starts, services such as Touch control haven't reported in yet and would look switched off.
  */
