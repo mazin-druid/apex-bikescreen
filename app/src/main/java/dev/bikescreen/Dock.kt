@@ -362,13 +362,39 @@ class BikeActivity : Activity() {
         render()
     }
 
+    /** Rain lock: the bike screen ignores every touch; holding a volume button unlocks (buttons work wet). */
+    private var touchLocked = false
+    private var lockHintAt = 0L
+    private fun isVolume(k: Int) = k == android.view.KeyEvent.KEYCODE_VOLUME_UP || k == android.view.KeyEvent.KEYCODE_VOLUME_DOWN
+
+    private fun setTouchLock(on: Boolean) {
+        touchLocked = on
+        Toast.makeText(this, if (on) "Touch locked. Hold a volume button to unlock" else "Touch unlocked", Toast.LENGTH_SHORT).show()
+        render()
+    }
+
     /** The bike phone's own volume buttons change the MAIN phone's volume (that's where the music plays). */
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        // locked: a short press still changes volume (sent on release), a long press unlocks instead
+        if (touchLocked && isVolume(keyCode)) { if (event.repeatCount == 0) event.startTracking(); return true }
         when (keyCode) {
             android.view.KeyEvent.KEYCODE_VOLUME_UP -> { send("VUP"); return true }
             android.view.KeyEvent.KEYCODE_VOLUME_DOWN -> { send("VDN"); return true }
         }
         return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyLongPress(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        if (touchLocked && isVolume(keyCode)) { setTouchLock(false); return true }
+        return super.onKeyLongPress(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        if (touchLocked && isVolume(keyCode)) {
+            if (!event.isCanceled) send(if (keyCode == android.view.KeyEvent.KEYCODE_VOLUME_UP) "VUP" else "VDN")
+            return true
+        }
+        return super.onKeyUp(keyCode, event)
     }
 
     override fun onStart() {
@@ -960,6 +986,14 @@ class BikeActivity : Activity() {
 
     /** Tap anywhere outside the open menu closes it (the app stream underneath would eat the tap otherwise). */
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        if (touchLocked) {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN && now - lockHintAt > 4000) {
+                lockHintAt = now // rain taps a lot: remind at most every few seconds
+                Toast.makeText(this, "Touch locked. Hold a volume button to unlock", Toast.LENGTH_SHORT).show()
+            }
+            return true
+        }
         if (dockOut && ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
             val r = android.graphics.Rect()
             val inMenu = rail.getGlobalVisibleRect(r) && r.contains(ev.rawX.toInt(), ev.rawY.toInt())
@@ -1610,6 +1644,7 @@ class BikeActivity : Activity() {
         })
         cell(tile(Icon(this, "turn_arrive").apply { tint = Palette.TEXT }, "Rides", sub("History")) { hideControls(); showRides() })
         cell(tile(Icon(this, "turn_uturn").apply { tint = Palette.TEXT }, "Level lean", sub("Bike upright and still")) { levelLean() })
+        cell(tile(Icon(this, "lock").apply { tint = Palette.TEXT }, "Lock touch", sub("For rain. Hold volume to unlock")) { hideControls(); setTouchLock(true) })
         cell(tile(Icon(this, "turn_arrive").apply { tint = Palette.TEXT }, "Check connection", sub("Test every link")) { hideControls(); showSelfCheck() })
         cell(tile(Icon(this, "back").apply { tint = Palette.RED }, "Exit Apex", sub("Stops the link and bike Wi-Fi")) { hideControls(); exit() })
         cell(tile(Icon(this, "home").apply { tint = Palette.TEXT }, "Change role", sub("Use this as your main phone")) { hideControls(); confirmChangeRole() })
@@ -1913,6 +1948,7 @@ class BikeActivity : Activity() {
             s.wifiProblem == null -> "● Wi-Fi starting…"
             else -> "●" // all good: just the green light
         }
+        if (touchLocked) linkDot.text = "${linkDot.text}  Touch locked"
         linkDot.setTextColor(if (s.connected && !wifiBad) Palette.GREEN else Palette.AMBER)
         val mb = s.mainBattery
         setBattery(batteryPhone, "Phone", mb?.let { it.getOrElse(1) { "?" } + "%" + if (it.getOrNull(2) == "1") "⚡" else "" } ?: "--")
