@@ -3,11 +3,14 @@
 All notable changes to BikeScreen. Versions are the app's `versionName`;
 each debug APK is named `BikeScreen-v<version>-debug.apk`.
 
-## Unreleased
+## v0.59.0
 - **Older phones as the bike screen:** Apex now installs on Android 10 and 11. On those phones only
   "Bike screen" can be chosen (the main phone and "Just this phone" still need Android 12+). Menus
   use a solid background instead of the frosted-glass blur there. Not yet tested on a real Android
   10/11 phone.
+- Android 10: the status and navigation bars hide again after a popup closes.
+- If Bluetooth is on but the phone's chip can't be found by other phones, the bike screen says so
+  instead of "Turn on Bluetooth".
 
 ## v0.58.1
 - **Lock touch, for rain:** a Control Center tile on the bike screen. While locked the screen ignores

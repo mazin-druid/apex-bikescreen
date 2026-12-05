@@ -13,8 +13,8 @@ android {
         applicationId = "dev.bikescreen"
         minSdk = 29 // Android 10+ (bike screen); main phone needs 12+, checked in the app
         targetSdk = 36
-        versionCode = 60
-        versionName = "0.58.1"
+        versionCode = 61
+        versionName = "0.59.0"
     }
 
     // Release signing key lives OUTSIDE the repo (never commit it): ~/.android-keys/apex/keystore.properties

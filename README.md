@@ -26,7 +26,7 @@ Ride data in these is a demo.
 ![Lock touch for rain: hold a volume button to unlock](docs/screenshots/rain_lock.png)
 
 ## Install
-1. Download `Apex-v….apk` from [Releases](../../releases) on **both** phones (Android 12 or newer).
+1. Download `Apex-v….apk` from [Releases](../../releases) on **both** phones. The main phone needs Android 12 or newer; the bike screen can be Android 10 or newer.
 2. Open it and install. If Android asks, allow installing from your browser or file manager.
 3. **"App blocked" / "Unsafe app" by Google Play Protect?** Apex needs Accessibility (to touch the
    map from the bike screen) and notification access (for Maps turns and music). Google blocks
