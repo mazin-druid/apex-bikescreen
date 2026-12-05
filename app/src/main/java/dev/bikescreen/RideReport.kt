@@ -122,6 +122,37 @@ object RideReport {
         }
     }
 
+    /** Mileage and fuel price, asked once (tap Fuel in any report to change them). */
+    private fun askFuel(ctx: Context, done: (Double, Double) -> Unit) {
+        val now = RideLog.fuel(ctx)
+        val dialog = android.app.AlertDialog.Builder(ctx, dialogTheme)
+        val dc = dialog.context // the dialog's own theme, so typed text is readable on it
+        fun field(hint: String, v: Double?) = android.widget.EditText(dc).apply {
+            this.hint = hint
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER or android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL
+            v?.let { setText(String.format(java.util.Locale.US, "%.1f", it).removeSuffix(".0")) }
+        }
+        val kmpl = field("Mileage, km per litre (e.g. 40)", now?.first)
+        val price = field("Fuel price per litre (e.g. 105)", now?.second)
+        val form = LinearLayout(dc).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(ctx.dp(22), ctx.dp(8), ctx.dp(22), 0)
+            addView(kmpl); addView(price)
+        }
+        dialog
+            .setTitle("Fuel")
+            .setMessage("Your bike's mileage and today's fuel price. Every ride's fuel and cost use them.")
+            .setView(form)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                val k = kmpl.text.toString().replace(',', '.').toDoubleOrNull()
+                val p = price.text.toString().replace(',', '.').toDoubleOrNull()
+                if (k != null && k > 0 && p != null && p > 0) { RideLog.setFuel(ctx, k, p); done(k, p) }
+                else android.widget.Toast.makeText(ctx, "Enter both numbers", android.widget.Toast.LENGTH_SHORT).show()
+            }
+            .showGlass()
+    }
+
     private fun partOfDay(t: Long): String = when (java.util.Calendar.getInstance().apply { timeInMillis = t }.get(java.util.Calendar.HOUR_OF_DAY)) {
         in 5..11 -> "Morning ride"; in 12..16 -> "Afternoon ride"; in 17..20 -> "Evening ride"; else -> "Night ride"
     }
@@ -138,6 +169,16 @@ object RideReport {
         content.addView(ctx.text(15f, Palette.DIM).apply { text = fmt.format(java.util.Date(ride.start)) })
         val weather = ctx.text(15f, Palette.DIM).apply { text = ride.weather ?: ""; visibility = if (ride.weather != null) View.VISIBLE else View.GONE }
         content.addView(weather)
+
+        // personal bests: what this ride beat among the rides before it
+        val bests = RideLog.bests(ride, all)
+        if (bests.isNotEmpty()) content.addView(LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ctx.rounded(Palette.CARD, 24)
+            setPadding(ctx.dp(20), ctx.dp(14), ctx.dp(20), ctx.dp(14))
+            addView(ctx.text(14f, Palette.SIGN, bold = true).apply { text = if (bests.size == 1) "Personal best" else "${bests.size} personal bests" })
+            bests.forEach { b -> addView(ctx.text(18f, bold = true).apply { text = b; setPadding(0, ctx.dp(4), 0, 0) }) }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ctx.dp(16) })
 
         // the map: the picture people share
         val track = RideLog.track(ctx, ride.start)
@@ -212,6 +253,7 @@ object RideReport {
             ride.maxAlt?.let { "Highest point" to "$it m above sea" },
             (ride.hardestCorner > 0).takeIf { it }?.let { "Hardest corner" to "${ride.hardestCorner}°" + if (track.size >= 2 && ride.cornerLat != null) "  ·  on the map" else "" },
             (ride.nightPct > 0).takeIf { it }?.let { "After dark" to "${ride.nightPct}% of the ride" },
+            (ride.km >= 0.1).takeIf { it }?.let { "Fuel" to (RideLog.fuel(ctx)?.let { (k, p) -> RideLog.fuelText(ride.km, k, p) } ?: "Tap to set your mileage") },
         )
         content.addView(LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -222,7 +264,10 @@ object RideReport {
                     gravity = Gravity.CENTER_VERTICAL
                     setPadding(0, ctx.dp(12), 0, ctx.dp(12))
                     addView(ctx.text(16f, Palette.DIM).apply { text = k }, LinearLayout.LayoutParams(-2, -2))
-                    addView(ctx.text(16f, bold = true, lines = 2).apply { text = v; gravity = Gravity.END }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ctx.dp(12) })
+                    val unset = k == "Fuel" && RideLog.fuel(ctx) == null
+                    val value = ctx.text(16f, if (unset) Palette.SIGN else Palette.TEXT, bold = true, lines = 2).apply { text = v; gravity = Gravity.END }
+                    addView(value, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = ctx.dp(12) })
+                    if (k == "Fuel") onTap { askFuel(ctx) { kmpl, price -> value.text = RideLog.fuelText(ride.km, kmpl, price); value.setTextColor(Palette.TEXT) } }
                 })
                 if (i < lines.size - 1) addView(View(ctx).apply { setBackgroundColor(Palette.HAIRLINE) }, LinearLayout.LayoutParams(-1, 1))
             }

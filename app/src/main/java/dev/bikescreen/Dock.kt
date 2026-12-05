@@ -247,6 +247,7 @@ class BikeActivity : Activity() {
     private lateinit var roadScene: RoadScene
     private lateinit var stopCard: FrameLayout
     private lateinit var stopVerdict: TextView
+    private lateinit var stopBests: TextView
     private lateinit var stopTop: TextView
     private lateinit var stopSmooth: TextView
     private lateinit var stopTime: TextView
@@ -287,7 +288,7 @@ class BikeActivity : Activity() {
         if (ride == null) {
             Toast.makeText(this, "Ride under a minute: not saved", Toast.LENGTH_SHORT).show()
         } else {
-            showStopCard()
+            showStopCard(RideLog.bests(ride.first, RideLog.all(this)))
             Thread { RideLog.save(applicationContext, ride.first, ride.second); BikeState.syncRides?.invoke() }.start()
         }
         render()
@@ -1452,6 +1453,7 @@ class BikeActivity : Activity() {
         fun num(size: Float) = text(size, Palette.TEXT, bold = true, lines = 1).apply { gravity = Gravity.CENTER }
         fun label(s: String) = text(12f, Palette.DIM).apply { text = s; gravity = Gravity.CENTER }
         stopVerdict = text(20f, Palette.TEXT, bold = true, lines = 1)
+        stopBests = text(15f, Palette.SIGN, bold = true, lines = 2).apply { visibility = View.GONE }
         stopLeanL = num(if (landscape) 54f else 48f)
         stopLeanR = num(if (landscape) 54f else 48f)
         stopTop = num(22f); stopSmooth = num(22f); stopTime = num(22f); stopHarsh = num(22f)
@@ -1478,6 +1480,7 @@ class BikeActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(24), dp(20), dp(24), dp(22))
             addView(stopVerdict, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+            addView(stopBests, LinearLayout.LayoutParams(-1, -2).apply { topMargin = -dp(8); bottomMargin = dp(14) })
             addView(hero, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(16) })
             addView(View(context).apply { setBackgroundColor(Palette.HAIRLINE) }, LinearLayout.LayoutParams(-1, maxOf(1, dp(1) / 2)))
             addView(row, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
@@ -1493,9 +1496,11 @@ class BikeActivity : Activity() {
         }
     }
 
-    private fun showStopCard() {
+    private fun showStopCard(bests: List<String>) {
         val st = recorder.stats
         stopVerdict.text = st.verdict()
+        stopBests.text = "New best: " + bests.joinToString("  ·  ")
+        stopBests.visibility = if (bests.isEmpty()) View.GONE else View.VISIBLE
         stopCard.visibility = View.VISIBLE
         stopCard.alpha = 0f; stopCard.scaleX = 0.94f; stopCard.scaleY = 0.94f
         stopCard.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(420).setInterpolator(Motion.spring).withLayer().start()

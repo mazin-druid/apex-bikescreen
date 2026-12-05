@@ -3,6 +3,13 @@
 All notable changes to BikeScreen. Versions are the app's `versionName`;
 each debug APK is named `BikeScreen-v<version>-debug.apk`.
 
+## v0.57.0
+- **Personal bests.** A ride that beats your earlier rides says so: top speed, lean, 0-60, 0-100,
+  longest ride, most climbing. On the bike's end-of-ride card ("New best: ...") and at the top of
+  the ride report.
+- **Fuel and cost per ride.** Tap Fuel in any ride report, enter your bike's mileage (km per litre)
+  and the fuel price once; every report then shows litres used and what it cost, in your currency.
+
 ## v0.56.0
 - **Ride reports show stops:** how many times you stopped (3 s or more between moving) and for how
   long. Waiting before setting off or after arriving doesn't count.

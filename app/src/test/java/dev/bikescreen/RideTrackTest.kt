@@ -68,3 +68,20 @@ class RideTrackTest {
         assertTrue(RideTrack.sunAltitude(19.07, 72.88, midnight) < -30)
     }
 }
+
+class PersonalBestsTest {
+    private fun ride(start: Long, top: Int = 80, lean: Int = 20, km: Double = 10.0, b60: Double? = null, climb: Int = 0) =
+        RideLog.Ride(start, 30, top, 90, lean, lean, 0, km = km, best060 = b60, climb = climb)
+
+    @org.junit.Test fun firstRideHasNoBests() = org.junit.Assert.assertEquals(emptyList<String>(), RideLog.bests(ride(1), listOf(ride(1))))
+
+    @org.junit.Test fun beatsOnlyEarlierRides() {
+        val old = listOf(ride(1, top = 100, lean = 30, km = 20.0, b60 = 6.0), ride(2, top = 90, climb = 40))
+        val now = ride(3, top = 101, lean = 30, km = 25.0, b60 = 5.5, climb = 60)
+        val later = ride(4, top = 150) // a later ride doesn't take this one's best away
+        org.junit.Assert.assertEquals(listOf("Top speed 101 km/h", "0–60 in 5.5 s", "Longest ride 25.0 km", "Most climbing 60 m"),
+            RideLog.bests(now, old + now + later).map { it.replace(',', '.') })
+    }
+
+    @org.junit.Test fun fuel() = org.junit.Assert.assertTrue(RideLog.fuelText(40.0, 40.0, 105.0).replace(',', '.').startsWith("1.0 L"))
+}

@@ -71,6 +71,38 @@ object RideLog {
         runCatching { RideTrack.Pt(it[0].toDouble(), it[1].toDouble(), it[2].toInt(), it.getOrNull(3)?.toDouble()) }.getOrNull()
     }
 
+    /** What [r] beat among the rides before it, e.g. "Top speed 112 km/h". Nothing for the very first ride. */
+    fun bests(r: Ride, all: List<Ride>): List<String> {
+        val before = all.filter { it.start < r.start }
+        if (before.isEmpty()) return emptyList()
+        fun s(d: Double) = String.format(java.util.Locale.getDefault(), "%.1f", d)
+        val lean = maxOf(r.leanLeft, r.leanRight)
+        return listOfNotNull(
+            if (r.topKmh > before.maxOf { it.topKmh }) "Top speed ${r.topKmh} km/h" else null,
+            if (lean > 0 && lean > before.maxOf { maxOf(it.leanLeft, it.leanRight) }) "Lean $lean°" else null,
+            r.best060?.let { b -> if (before.all { o -> o.best060.let { it == null || b < it } }) "0–60 in ${s(b)} s" else null },
+            r.best0100?.let { b -> if (before.all { o -> o.best0100.let { it == null || b < it } }) "0–100 in ${s(b)} s" else null },
+            if (r.km >= 1 && r.km > before.maxOf { it.km }) "Longest ride ${s(r.km)} km" else null,
+            if (r.climb >= 50 && r.climb > before.maxOf { it.climb }) "Most climbing ${r.climb} m" else null,
+        )
+    }
+
+    /** The rider's mileage (km per litre) and fuel price per litre, kept on this phone; null until set. */
+    fun fuel(ctx: Context): Pair<Double, Double>? = ctx.getSharedPreferences("bikescreen", Context.MODE_PRIVATE).let { p ->
+        val kmpl = p.getFloat("fuelKmpl", 0f); val price = p.getFloat("fuelPrice", 0f)
+        if (kmpl > 0 && price > 0) kmpl.toDouble() to price.toDouble() else null
+    }
+
+    fun setFuel(ctx: Context, kmpl: Double, price: Double) =
+        ctx.getSharedPreferences("bikescreen", Context.MODE_PRIVATE).edit().putFloat("fuelKmpl", kmpl.toFloat()).putFloat("fuelPrice", price.toFloat()).apply()
+
+    /** "1.2 L  ·  ₹126" for [km], in the phone's currency. Uses today's price, not the price on the ride's day. */
+    fun fuelText(km: Double, kmpl: Double, price: Double): String {
+        val litres = km / kmpl
+        val money = java.text.NumberFormat.getCurrencyInstance().apply { maximumFractionDigits = 0 }.format(litres * price)
+        return String.format(java.util.Locale.getDefault(), "%.1f L  ·  %s", litres, money)
+    }
+
     fun all(ctx: Context): List<Ride> = runCatching { file(ctx).readLines().mapNotNull { decode(it) } }.getOrDefault(emptyList())
 
     /**
