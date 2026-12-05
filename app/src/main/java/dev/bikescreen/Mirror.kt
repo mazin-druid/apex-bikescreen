@@ -87,6 +87,7 @@ class MirrorActivity : Activity() {
 }
 
 /** Holds the screen recording and serves it to the bike over the private Wi-Fi. */
+@android.annotation.SuppressLint("NewApi") // main phone only, and the main role needs Android 12+ (see showPicker)
 class MirrorService : Service() {
     companion object {
         const val PORT = 27184

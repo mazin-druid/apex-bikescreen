@@ -203,6 +203,7 @@ object RideLog {
 }
 
 private val altitudeThread = java.util.concurrent.Executors.newSingleThreadExecutor()
+@delegate:android.annotation.SuppressLint("NewApi") // only touched under SDK_INT >= 34
 private val seaLevelConverter by lazy { android.location.altitude.AltitudeConverter() }
 
 /**

@@ -402,10 +402,7 @@ class BikeActivity : Activity() {
         BikeState.exit = { exit() }
         BikeState.listeners.add(render)
         registerReceiver(battery, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-        window.insetsController?.apply {
-            hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-            systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        }
+        hideSystemBars()
         followDaylight()
         main.removeCallbacks(rideTick); main.post(rideTick)
         started = true
@@ -540,7 +537,7 @@ class BikeActivity : Activity() {
             // Android 15+ draws edge-to-edge: keep the app picture, the dock and its handle clear of
             // the phone's own navigation/gesture bar and cutout, or the handle sits on the home gesture
             setOnApplyWindowInsetsListener { v, ins ->
-                val bars = ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                val bars = ins.barInsets()
                 // only the real bars (the floating ball needs no gutter; gestures still work over the app)
                 v.setPadding(bars.left, 0, bars.right, bars.bottom)
                 ins

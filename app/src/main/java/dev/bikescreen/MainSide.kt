@@ -45,7 +45,9 @@ import android.telephony.TelephonyManager
  * MAIN phone: finds bike screens, connects to the one you pick (or a paired one, automatically),
  * writes updates to it and receives its button presses. Everything runs on the main thread.
  */
-@SuppressLint("MissingPermission") // MainActivity requests permissions before starting this
+// MissingPermission: MainActivity requests permissions before starting this. NewApi: main phone only,
+// and the main role needs Android 12+ (see showPicker)
+@SuppressLint("MissingPermission", "NewApi")
 class MainLinkService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var bt: BluetoothManager

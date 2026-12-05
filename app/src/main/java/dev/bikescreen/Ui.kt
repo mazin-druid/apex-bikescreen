@@ -94,9 +94,31 @@ internal fun Activity.applyPalette() {
     window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Palette.BG))
     window.statusBarColor = Palette.BG
     window.navigationBarColor = Palette.BG
-    val light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
-        android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
-    window.decorView.windowInsetsController?.setSystemBarsAppearance(if (Palette.dark) 0 else light, light) // decorView first: it creates the controller
+    if (Build.VERSION.SDK_INT >= 30) {
+        val light = android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+            android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+        window.decorView.windowInsetsController?.setSystemBarsAppearance(if (Palette.dark) 0 else light, light) // decorView first: it creates the controller
+    } else @Suppress("DEPRECATION") {
+        val light = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        val d = window.decorView
+        d.systemUiVisibility = if (Palette.dark) d.systemUiVisibility and light.inv() else d.systemUiVisibility or light
+    }
+}
+
+/** The system bars' (and cutout's) insets on any Android: WindowInsets.Type is Android 11+. */
+@Suppress("DEPRECATION")
+internal fun WindowInsets.barInsets(): android.graphics.Insets =
+    if (Build.VERSION.SDK_INT >= 30) getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+    else systemWindowInsets
+
+/** Full screen; a swipe brings the bars back for a moment. Any Android. */
+@Suppress("DEPRECATION")
+internal fun Activity.hideSystemBars() {
+    if (Build.VERSION.SDK_INT >= 30) window.insetsController?.apply {
+        hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+        systemBarsBehavior = android.view.WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    } else window.decorView.systemUiVisibility = window.decorView.systemUiVisibility or View.SYSTEM_UI_FLAG_FULLSCREEN or
+        View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
 }
 
 /** System dialogs in the same light/dark as the app. */
@@ -124,13 +146,16 @@ internal fun Context.sheet(radius: Int) = rounded(Palette.CARD, radius, Palette.
  */
 internal class Glass(ctx: Context, radiusDp: Int, private vararg val behind: View) : FrameLayout(ctx) {
     private val radius = ctx.dp(radiusDp).toFloat()
-    private val node = android.graphics.RenderNode("glass").apply {
+    // blur is Android 12+; older phones get a near-solid card instead (a sharp copy behind text reads badly)
+    private val blurs = Build.VERSION.SDK_INT >= 31
+    @delegate:SuppressLint("NewApi") // only created when blurs
+    private val node by lazy { android.graphics.RenderNode("glass").apply {
         val blur = ctx.dp(26).toFloat()
         setRenderEffect(android.graphics.RenderEffect.createChainEffect(
             android.graphics.RenderEffect.createColorFilterEffect( // a touch more colour, like ColorOS
                 android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(1.5f) })),
             android.graphics.RenderEffect.createBlurEffect(blur, blur, android.graphics.Shader.TileMode.CLAMP)))
-    }
+    } }
     private val tint = Paint()
     private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = maxOf(1, ctx.dp(1) / 2 + 1).toFloat() }
     private val me = IntArray(2)
@@ -151,7 +176,7 @@ internal class Glass(ctx: Context, radiusDp: Int, private vararg val behind: Vie
     override fun onDetachedFromWindow() { viewTreeObserver.removeOnPreDrawListener(watch); super.onDetachedFromWindow() }
 
     override fun draw(c: Canvas) {
-        if (c.isHardwareAccelerated && width > 0 && height > 0) {
+        if (blurs && c.isHardwareAccelerated && width > 0 && height > 0) {
             getLocationInWindow(me)
             node.setPosition(0, 0, width, height)
             val rc = node.beginRecording()
@@ -162,7 +187,7 @@ internal class Glass(ctx: Context, radiusDp: Int, private vararg val behind: Vie
             node.endRecording()
             c.drawRenderNode(node)
         }
-        tint.color = Palette.FROST
+        tint.color = if (blurs) Palette.FROST else Palette.CARD
         c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), tint)
         super.draw(c)
         edge.color = Palette.HAIRLINE
@@ -174,9 +199,11 @@ internal class Glass(ctx: Context, radiusDp: Int, private vararg val behind: Vie
 /** Show a dialog the ColorOS way: everything behind it softly blurred, only lightly dimmed. */
 internal fun android.app.AlertDialog.Builder.showGlass(): android.app.AlertDialog = show().apply {
     window?.apply {
-        addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-        attributes = attributes.apply { blurBehindRadius = context.dp(30) }
-        setDimAmount(if (Palette.dark) 0.35f else 0.18f)
+        if (Build.VERSION.SDK_INT >= 31) {
+            addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            attributes = attributes.apply { blurBehindRadius = context.dp(30) }
+            setDimAmount(if (Palette.dark) 0.35f else 0.18f)
+        } else setDimAmount(0.5f) // no blur before Android 12: dim more so the dialog stands out
     }
 }
 
@@ -257,7 +284,7 @@ internal fun View.pop(gone: () -> Unit) {
 /** Pick the display's fastest refresh rate (120 Hz on the OnePlus) at the current resolution. */
 internal fun Activity.preferFastestRefresh() {
     runCatching {
-        val d = display ?: return
+        @Suppress("DEPRECATION") val d = (if (Build.VERSION.SDK_INT >= 30) display else windowManager.defaultDisplay) ?: return
         val now = d.mode
         val best = d.supportedModes
             .filter { it.physicalWidth == now.physicalWidth && it.physicalHeight == now.physicalHeight }
@@ -790,7 +817,7 @@ class MainActivity : Activity() {
         isFillViewport = true
         // Android 15 draws apps under the status bar: scroll below it, not behind the clock
         setOnApplyWindowInsetsListener { v, ins ->
-            v.setPadding(0, ins.getInsets(WindowInsets.Type.statusBars()).top, 0, 0); ins
+            v.setPadding(0, ins.barInsets().top, 0, 0); ins
         }
         addView(LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
@@ -803,8 +830,13 @@ class MainActivity : Activity() {
         soloRoot = null
         refreshUi = null
         onPicker = true
+        // Android 10-11 phones can only be the bike screen: the main phone and solo need Android 12 features
         fun choice(icon: String, color: Int, title: String, sub: String, role: String) =
-            Row(this, icon, color, title).summary(sub).value(null).tap { choose(role) }
+            if (role != "bike" && Build.VERSION.SDK_INT < 31)
+                Row(this, icon, Palette.DIM, title).summary("Needs Android 12 or newer. This phone can be the bike screen.").value(null).tap {
+                    Toast.makeText(this, "This phone runs an older Android, so it can only be the bike screen", Toast.LENGTH_LONG).show()
+                }
+            else Row(this, icon, color, title).summary(sub).value(null).tap { choose(role) }
         setContentView(page {
             addView(largeTitle("Apex"))
             addView(text(15f, Palette.DIM).apply { text = "Which phone is this?"; setPadding(dp(8), dp(2), dp(8), dp(20)) })
@@ -816,6 +848,7 @@ class MainActivity : Activity() {
         })
     }
 
+    @SuppressLint("NewApi") // the main role needs Android 12+ (see showPicker)
     private fun showMain() {
         soloRoot = null
         onPicker = false
@@ -1210,7 +1243,7 @@ class MainActivity : Activity() {
             addView(content, FrameLayout.LayoutParams(-1, -1))
             addView(bar, barLp)
             setOnApplyWindowInsetsListener { _, ins ->
-                val nav = ins.getInsets(android.view.WindowInsets.Type.navigationBars())
+                val nav = ins.barInsets()
                 barLp.bottomMargin = dp(12) + nav.bottom; bar.layoutParams = barLp
                 // pages scroll under the bar but can always reach their last line
                 pages.forEach { p -> (p as? ScrollView)?.getChildAt(0)?.let { c -> c.setPadding(c.paddingLeft, c.paddingTop, c.paddingRight, dp(100) + nav.bottom) } }
@@ -1421,6 +1454,7 @@ class MainActivity : Activity() {
      * joins it on its own on the road (internet stays on mobile data), and Wireless debugging runs on it,
      * which it won't on a Wi-Fi an app asked for. So pairing never needs a home Wi-Fi. False if not needed.
      */
+    @SuppressLint("NewApi") // main phone only
     private fun saveBikeWifi(): Boolean {
         val (name, pass) = MainWifi.credentials ?: return false
         if (getSharedPreferences("bikescreen", MODE_PRIVATE).getString("wifiSaved", null) == name) return false

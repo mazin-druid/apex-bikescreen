@@ -11,7 +11,7 @@ android {
 
     defaultConfig {
         applicationId = "dev.bikescreen"
-        minSdk = 31 // Android 12+
+        minSdk = 29 // Android 10+ (bike screen); main phone needs 12+, checked in the app
         targetSdk = 36
         versionCode = 60
         versionName = "0.58.1"

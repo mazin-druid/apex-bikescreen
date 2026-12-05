@@ -104,6 +104,7 @@ object WifiSave {
  * phone is on another Wi-Fi (home), Apex's own request for it. The phone's own way is preferred:
  * Wireless debugging only runs on a Wi-Fi the phone joined itself.
  */
+@android.annotation.SuppressLint("NewApi") // main phone only, and the main role needs Android 12+ (see showPicker)
 object MainWifi {
     private var callback: ConnectivityManager.NetworkCallback? = null
     private var watch: ConnectivityManager.NetworkCallback? = null

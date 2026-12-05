@@ -44,8 +44,10 @@ fun rolePermissions(role: String) = buildList {
             add(Manifest.permission.ACCESS_COARSE_LOCATION)
         }
         "bike" -> {
-            add(Manifest.permission.BLUETOOTH_CONNECT)
-            add(Manifest.permission.BLUETOOTH_ADVERTISE)
+            if (Build.VERSION.SDK_INT >= 31) { // Android 10-11: Bluetooth needs no runtime permission
+                add(Manifest.permission.BLUETOOTH_CONNECT)
+                add(Manifest.permission.BLUETOOTH_ADVERTISE)
+            }
             // creating the private bike Wi-Fi
             add(if (Build.VERSION.SDK_INT >= 33) Manifest.permission.NEARBY_WIFI_DEVICES else Manifest.permission.ACCESS_FINE_LOCATION)
             add(Manifest.permission.ACCESS_FINE_LOCATION) // the ride's route, distance and climb

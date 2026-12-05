@@ -26,6 +26,7 @@ import android.widget.TextView
  *   and the bike is told (its moon button stops glowing).
  * - When the bike lights the phone up itself, this screen closes on its own.
  */
+@android.annotation.SuppressLint("NewApi") // main phone only, and the main role needs Android 12+ (see showPicker)
 class RideBlankActivity : Activity() {
     private val main = Handler(Looper.getMainLooper())
     private val holdMs = 5_000L

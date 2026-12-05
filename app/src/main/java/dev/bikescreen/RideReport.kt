@@ -328,7 +328,7 @@ object RideReport {
             elevation = ctx.dp(40).toFloat() // above the main app's floating tab bar
             // clear of the status and gesture bars on the main phone (the bike runs full screen: no-op there)
             setOnApplyWindowInsetsListener { v, ins ->
-                val b = ins.getInsets(android.view.WindowInsets.Type.systemBars())
+                val b = ins.barInsets()
                 v.setPadding(0, b.top, 0, b.bottom); ins
             }
             // added on top of a laid-out screen, it gets no insets unless it asks once attached
