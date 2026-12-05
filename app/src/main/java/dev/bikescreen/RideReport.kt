@@ -117,7 +117,11 @@ object RideReport {
             label.color = Palette.DIM
             c.drawText("0 km", l, height - context.dp(8).toFloat(), label)
             label.textAlign = Paint.Align.RIGHT
-            if (alts.size >= 2) c.drawText("Height  ·  $rise m from lowest to highest", r, top - context.dp(12), label)
+            // short form when the long one would run into the speed label (portrait screens)
+            val speedEnd = l + label.measureText("Speed  ·  top $topKmh km/h") + context.dp(16)
+            val heightText = "Height  ·  $rise m from lowest to highest".takeIf { r - label.measureText(it) > speedEnd }
+                ?: "Height range $rise m"
+            if (alts.size >= 2) c.drawText(heightText, r, top - context.dp(12), label)
             c.drawText(String.format(f, "%.1f km", total / 1000), r, height - context.dp(8).toFloat(), label)
         }
     }

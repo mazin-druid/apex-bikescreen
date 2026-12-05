@@ -3,6 +3,10 @@
 All notable changes to BikeScreen. Versions are the app's `versionName`;
 each debug APK is named `BikeScreen-v<version>-debug.apk`.
 
+## Unreleased
+- Ride report chart: on portrait screens the height label shortens to "Height range 137 m" instead
+  of running into the speed label.
+
 ## v0.58.0
 - **Stats for commuters, everyday riders and enthusiasts.** The ride report is split into Trip,
   Riding and Records; empty sections hide.
