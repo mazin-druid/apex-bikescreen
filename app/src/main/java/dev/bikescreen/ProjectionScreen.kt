@@ -21,6 +21,11 @@ import kotlin.math.min
 /** Where the main phone's video can be reached (from the W message). */
 data class ProjectionInfo(val hosts: List<String>, val port: Int, val secret: String)
 
+/** Debug builds: timing notes for the phone-to-bike video, in files/lag.log (read with run-as). */
+internal fun Context.lagLog(msg: String) {
+    if (BuildConfig.DEBUG) runCatching { java.io.File(filesDir, "lag.log").appendText("${System.currentTimeMillis() % 10_000_000} $msg\n") }
+}
+
 /**
  * BIKE phone: shows the main phone's apps and sends touches back.
  * Works with both routes on the main phone: the Shizuku helper (picture made at exactly this size)
@@ -31,9 +36,27 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
     var onAppClosed: (() -> Unit)? = null
     private val surfaceView = SurfaceView(context)
 
+    /** Exactly the part of the picture worth seeing; it clips the black edges. */
+    private val frame = FrameLayout(context).apply {
+        addView(surfaceView, FrameLayout.LayoutParams(-1, -1))
+    }
+
     /** Container the dock places on the stage. */
+    /** Answers your finger at once, while the phone's picture catches up over Wi-Fi. */
+    private val dot = android.view.View(context).apply {
+        background = android.graphics.drawable.GradientDrawable().apply {
+            shape = android.graphics.drawable.GradientDrawable.OVAL
+            setColor(0x59FFFFFF)
+            setStroke((context.resources.displayMetrics.density * 1.5f).toInt(), 0x40000000)
+        }
+        visibility = android.view.View.GONE
+        elevation = context.resources.displayMetrics.density * 6
+    }
+    private val dotSize = (context.resources.displayMetrics.density * 44).toInt()
+
     val view = FrameLayout(context).apply {
-        addView(surfaceView, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        addView(frame, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        addView(dot, FrameLayout.LayoutParams(dotSize, dotSize))
     }
 
     var note = "Connecting to your phone…"
@@ -48,6 +71,7 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
         set(v) { if (field != v) { field = v; stop(); view.removeCallbacks(settled); view.postDelayed(settled, 350) } }
     private var box: Pair<Int, Int>? = null   // stage size we ask the phone for
     private var video: Pair<Int, Int>? = null // size the phone actually sends
+    private var crop = android.graphics.Rect() // black edges of the picture (status bar, camera cutout) to hide
     private var surfaceReady = false
     private var session: Session? = null
     private var wantPkg: String? = null // the app the rider wants projected; survives drops so we can reconnect
@@ -82,9 +106,15 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
         view.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ ->
             val size = (r - l) to (b - t)
             if (size.first > 0 && size.second > 0 && size != box) {
+                val last = video; val lastCrop = crop
                 stop()
                 box = size
-                surfaceView.layoutParams = FrameLayout.LayoutParams(-1, -1, Gravity.CENTER)
+                // until the new picture comes, the last one keeps its shape and its hidden edges
+                crop = lastCrop
+                if (last != null) fit(last.first, last.second) else {
+                    frame.layoutParams = FrameLayout.LayoutParams(-1, -1, Gravity.CENTER)
+                    surfaceView.layoutParams = FrameLayout.LayoutParams(-1, -1)
+                }
                 view.removeCallbacks(settled)
                 view.postDelayed(settled, 350)
             }
@@ -134,6 +164,7 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
         session = null
         streaming = false
         video = null
+        crop = android.graphics.Rect()
     }
 
     private fun connectIfReady() {
@@ -152,15 +183,41 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
         onChange()
     }
 
-    /** Keep the phone's shape: centre the picture inside the stage. */
+    /**
+     * Keep the phone's shape: centre the picture inside the stage. The [frame] shows the picture minus
+     * its [crop] edges, which hang outside it; touches still map over the whole picture.
+     */
     private fun fit(vw: Int, vh: Int) {
         video = vw to vh
         val (bw, bh) = box ?: return
-        val scale = min(bw.toFloat() / vw, bh.toFloat() / vh)
-        surfaceView.layoutParams = FrameLayout.LayoutParams((vw * scale).toInt(), (vh * scale).toInt(), Gravity.CENTER)
+        val c = crop
+        val cw = (vw - c.left - c.right).coerceAtLeast(1)
+        val ch = (vh - c.top - c.bottom).coerceAtLeast(1)
+        val scale = min(bw.toFloat() / cw, bh.toFloat() / ch)
+        frame.layoutParams = FrameLayout.LayoutParams((cw * scale).toInt(), (ch * scale).toInt(), Gravity.CENTER)
+        surfaceView.layoutParams = FrameLayout.LayoutParams((vw * scale).toInt(), (vh * scale).toInt()).apply {
+            leftMargin = (-c.left * scale).toInt()
+            topMargin = (-c.top * scale).toInt()
+        }
+    }
+
+    private fun showDot(e: MotionEvent) {
+        dot.x = frame.x + surfaceView.x + e.x - dotSize / 2f
+        dot.y = frame.y + surfaceView.y + e.y - dotSize / 2f
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                dot.animate().cancel()
+                dot.visibility = android.view.View.VISIBLE; dot.alpha = 1f; dot.scaleX = 0.6f; dot.scaleY = 0.6f
+                dot.animate().scaleX(1f).scaleY(1f).setDuration(220).setInterpolator(Motion.spring).start()
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                dot.animate().scaleX(1.35f).scaleY(1.35f).alpha(0f).setDuration(180)
+                    .withEndAction { dot.visibility = android.view.View.GONE }.start()
+        }
     }
 
     private fun touch(e: MotionEvent) {
+        showDot(e)
         val (vw, vh) = video ?: return
         val action = when (e.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_CANCEL -> e.actionMasked
@@ -181,6 +238,7 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
         private val firstApp: String?,
     ) : Thread("projection") {
         @Volatile private var socket: Socket? = null
+        @Volatile private var closed = false // given up on, maybe while still connecting
         @Volatile private var out: DataOutputStream? = null
         private val writer = Executors.newSingleThreadExecutor()
 
@@ -190,6 +248,7 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
         }
 
         fun close() {
+            closed = true
             runCatching { socket?.close() }
             writer.shutdown()
         }
@@ -213,16 +272,25 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
             }
             unreachable = 0
             socket = s
+            // dropped while connecting (the split bar was still moving): don't keep the phone's screen
+            if (closed) { runCatching { s.close() }; return }
+            // the phone repeats a picture at least every 0.1 s, so 4 s of silence is a dead link (its
+            // Wi-Fi dropped and rejoined): give up and reconnect instead of waiting forever
+            s.soTimeout = 4000
             var codec: MediaCodec? = null
             try {
                 val o = DataOutputStream(BufferedOutputStream(s.getOutputStream()))
-                o.writeUTF("HELLO ${info.secret} $width $height $dpi ${PowerMode.streamFps}") // fps: battery mode
+                o.writeUTF("HELLO ${info.secret} $width $height $dpi ${PowerMode.streamFps} crop") // fps: battery mode; crop: we hide black edges
                 o.flush()
                 out = o
                 firstApp?.let { send("OPEN $it") }
+                // timing notes (debug): network round trip, decode time, frames per second
+                val queuedAt = java.util.concurrent.ConcurrentHashMap<Long, Long>()
+                val decodeSum = java.util.concurrent.atomic.AtomicLong(); val decoded = java.util.concurrent.atomic.AtomicInteger()
+                var pingSum = 0L; var pings = 0; var frames = 0; var bytes = 0L
+                var noteAt = System.nanoTime()
 
                 val input = DataInputStream(BufferedInputStream(s.getInputStream(), 1 shl 16))
-                val done = MediaCodec.BufferInfo()
                 var buffer = ByteArray(0)
                 while (true) {
                     when (input.readByte().toInt()) {
@@ -236,6 +304,22 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
                                 }, surface, null, 0)
                                 start()
                             }
+                            // show each picture the moment it's decoded: checking only when the next frame
+                            // arrived held every picture back a frame, and the last one of a drag up to 100 ms
+                            val c = codec!!
+                            Thread({
+                                val out = MediaCodec.BufferInfo()
+                                try {
+                                    while (!closed) {
+                                        val ready = c.dequeueOutputBuffer(out, 20_000)
+                                        if (ready < 0) continue
+                                        queuedAt.remove(out.presentationTimeUs)?.let { decodeSum.addAndGet(System.nanoTime() - it); decoded.incrementAndGet() }
+                                        c.releaseOutputBuffer(ready, true)
+                                    }
+                                } catch (e: IllegalStateException) {
+                                    // decoder stopped: the session ended
+                                }
+                            }, "projection-show").apply { isDaemon = true; start() }
                             surfaceView.post { if (session === this) fit(vw, vh) }
                             post(true, "")
                         }
@@ -245,16 +329,29 @@ class ProjectionScreen(context: Context, private val onChange: () -> Unit) {
                             val size = input.readInt()
                             if (buffer.size < size) buffer = ByteArray(size)
                             input.readFully(buffer, 0, size)
+                            frames++; bytes += size
+                            val now = System.nanoTime()
+                            if (BuildConfig.DEBUG && now - noteAt > 2_000_000_000L) {
+                                val secs = (now - noteAt) / 1e9
+                                view.context.lagLog("bike: ${"%.0f".format(frames / secs)} fps, ${"%.1f".format(bytes * 8 / secs / 1e6)} Mbit/s, " +
+                                    "network one way ~${if (pings > 0) pingSum / pings / 2_000_000 else -1} ms, " +
+                                    "decode ${if (decoded.get() > 0) decodeSum.get() / decoded.get() / 1_000_000 else -1} ms, ${size / 1024} KB frame")
+                                frames = 0; bytes = 0; decodeSum.set(0); decoded.set(0); pingSum = 0; pings = 0; noteAt = now
+                                if (queuedAt.size > 200) queuedAt.clear()
+                                send("PING ${System.nanoTime()}") // the phone sends it straight back
+                            }
                             val c = codec ?: continue
                             val slot = c.dequeueInputBuffer(100_000)
                             if (slot >= 0) {
                                 c.getInputBuffer(slot)?.apply { clear(); put(buffer, 0, size) }
+                                if (BuildConfig.DEBUG) queuedAt[pts] = System.nanoTime()
                                 c.queueInputBuffer(slot, 0, size, pts, flags)
                             }
-                            while (true) { // show each decoded frame straight away
-                                val ready = c.dequeueOutputBuffer(done, 0)
-                                if (ready >= 0) c.releaseOutputBuffer(ready, true) else break
-                            }
+                        }
+                        4 -> { val sent = input.readLong(); pingSum += System.nanoTime() - sent; pings++ }
+                        3 -> {
+                            val r = android.graphics.Rect(input.readInt(), input.readInt(), input.readInt(), input.readInt())
+                            surfaceView.post { if (session === this) { crop = r; video?.let { (w, h) -> fit(w, h) } } }
                         }
                         2 -> surfaceView.post { if (session === this) onAppClosed?.invoke() } // nothing left on the phone side
                         else -> break

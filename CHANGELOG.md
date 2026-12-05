@@ -3,6 +3,20 @@
 All notable changes to BikeScreen. Versions are the app's `versionName`;
 each debug APK is named `BikeScreen-v<version>-debug.apk`.
 
+## v0.55.0
+- **No more black bands on the bike's map.** The status bar (blanked by ColorOS while sharing) and
+  the camera cutout strip are cropped off; the map fills the width.
+- **Much quicker touch on the mirrored map.** Your finger is followed live instead of replayed after
+  you lift it; the bike shows each picture the moment it's decoded (the last frame of a drag used
+  to wait up to 0.1 s); Snapdragon phones encode in low-latency mode. Phone-to-bike picture time is
+  now about 21 ms (was about 40). A soft dot answers your finger on the bike straight away.
+- **Resizing the split doesn't freeze the map any more.** A connection given up on mid-drag could
+  hold the phone's screen forever; the newest connection now always takes over, and the picture
+  keeps its shape while it reconnects.
+- **Recovers by itself when the phone's Wi-Fi blips**: 4 s with no picture means reconnect.
+- **Frosted glass, like ColorOS:** the main phone's tab bar (with a pill that glides to the tab you
+  tap), the bike's Control Center, and every dialog blur what's behind them.
+
 ## v0.54.0
 - **New look, like ColorOS.** Settings-style grouped rows with switches, large titles, a blue
   accent and a new logo, on the main phone, the bike screen and Just this phone. The phones follow

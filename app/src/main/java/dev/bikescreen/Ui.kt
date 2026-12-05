@@ -64,6 +64,7 @@ internal object Palette {
     var AMBER = 0; private set            // warnings as text
     var HAIRLINE = 0; private set         // dividers between rows
     var GLASS = 0; private set            // floating controls over maps and apps
+    var FROST = 0; private set            // the thin tint over frosted glass (see Glass)
     var RIPPLE = 0; private set
 
     init { use(true) }
@@ -78,12 +79,12 @@ internal object Palette {
             BG = 0xFF000000.toInt(); CARD = 0xFF1C1C1E.toInt(); RAISED = 0xFF2C2C2E.toInt()
             TEXT = 0xFFF5F5F7.toInt(); DIM = 0xFF98989D.toInt()
             GREEN = 0xFF30D158.toInt(); RED = 0xFFFF453A.toInt(); AMBER = 0xFFFF9F0A.toInt()
-            HAIRLINE = 0x1FFFFFFF; GLASS = 0xF51C1C1E.toInt(); RIPPLE = 0x40FFFFFF
+            HAIRLINE = 0x1FFFFFFF; GLASS = 0xF51C1C1E.toInt(); FROST = 0x9E26262A.toInt(); RIPPLE = 0x40FFFFFF
         } else {
             BG = 0xFFF2F2F4.toInt(); CARD = 0xFFFFFFFF.toInt(); RAISED = 0xFFECECEF.toInt()
             TEXT = 0xFF1A1A1C.toInt(); DIM = 0xFF84848A.toInt()
             GREEN = 0xFF1FA64A.toInt(); RED = 0xFFE5352B.toInt(); AMBER = 0xFFD07A00.toInt()
-            HAIRLINE = 0x17000000; GLASS = 0xF7FFFFFF.toInt(); RIPPLE = 0x22000000
+            HAIRLINE = 0x17000000; GLASS = 0xF7FFFFFF.toInt(); FROST = 0xA8FFFFFF.toInt(); RIPPLE = 0x22000000
         }
     }
 }
@@ -115,6 +116,69 @@ internal fun Context.glass(radius: Int) = rounded(Palette.GLASS, radius, Palette
 
 /** A floating card that holds reading (results, menus): near-solid, so nothing shows through the text. */
 internal fun Context.sheet(radius: Int) = rounded(Palette.CARD, radius, Palette.HAIRLINE)
+
+/**
+ * ColorOS frosted glass: a blurred, slightly richer copy of what's [behind] it (views drawn under this
+ * one, never its own parents) under a thin [Palette.FROST] tint; children sit on top. It redraws only
+ * when something behind changed. Video can't be copied (it's on its own layer): over it, just the tint.
+ */
+internal class Glass(ctx: Context, radiusDp: Int, private vararg val behind: View) : FrameLayout(ctx) {
+    private val radius = ctx.dp(radiusDp).toFloat()
+    private val node = android.graphics.RenderNode("glass").apply {
+        val blur = ctx.dp(26).toFloat()
+        setRenderEffect(android.graphics.RenderEffect.createChainEffect(
+            android.graphics.RenderEffect.createColorFilterEffect( // a touch more colour, like ColorOS
+                android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(1.5f) })),
+            android.graphics.RenderEffect.createBlurEffect(blur, blur, android.graphics.Shader.TileMode.CLAMP)))
+    }
+    private val tint = Paint()
+    private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = maxOf(1, ctx.dp(1) / 2 + 1).toFloat() }
+    private val me = IntArray(2)
+    private val them = IntArray(2)
+    private val watch = android.view.ViewTreeObserver.OnPreDrawListener {
+        if (behind.any { it.isShown && it.isDirty }) invalidate(); true
+    }
+
+    init {
+        setWillNotDraw(false)
+        outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, radius)
+        }
+        clipToOutline = true
+    }
+
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); viewTreeObserver.addOnPreDrawListener(watch) }
+    override fun onDetachedFromWindow() { viewTreeObserver.removeOnPreDrawListener(watch); super.onDetachedFromWindow() }
+
+    override fun draw(c: Canvas) {
+        if (c.isHardwareAccelerated && width > 0 && height > 0) {
+            getLocationInWindow(me)
+            node.setPosition(0, 0, width, height)
+            val rc = node.beginRecording()
+            for (b in behind) if (b.isShown) {
+                b.getLocationInWindow(them)
+                rc.save(); rc.translate((them[0] - me[0]).toFloat(), (them[1] - me[1]).toFloat()); b.draw(rc); rc.restore()
+            }
+            node.endRecording()
+            c.drawRenderNode(node)
+        }
+        tint.color = Palette.FROST
+        c.drawRect(0f, 0f, width.toFloat(), height.toFloat(), tint)
+        super.draw(c)
+        edge.color = Palette.HAIRLINE
+        val h = edge.strokeWidth / 2
+        c.drawRoundRect(h, h, width - h, height - h, radius, radius, edge)
+    }
+}
+
+/** Show a dialog the ColorOS way: everything behind it softly blurred, only lightly dimmed. */
+internal fun android.app.AlertDialog.Builder.showGlass(): android.app.AlertDialog = show().apply {
+    window?.apply {
+        addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+        attributes = attributes.apply { blurBehindRadius = context.dp(30) }
+        setDimAmount(if (Palette.dark) 0.35f else 0.18f)
+    }
+}
 
 internal fun Context.pressable(color: Int, radius: Int = 22) =
     RippleDrawable(ColorStateList.valueOf(Palette.RIPPLE), rounded(color, radius), null)
@@ -1086,9 +1150,36 @@ class MainActivity : Activity() {
             }
         }
         val tabOn = Palette.SIGN
+        val tabRow = LinearLayout(this).apply {
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+            tabCells.forEach { addView(it, LinearLayout.LayoutParams(0, dp(56), 1f)) }
+        }
+        // the selected tab sits on a soft pill that glides to the tab you tap, stretching a little on the way
+        val tabPill = View(this).apply { background = rounded((Palette.SIGN and 0x00FFFFFF) or 0x1F000000, 26) }
+        var pillMove: android.animation.ValueAnimator? = null
+        fun movePill(i: Int, glide: Boolean) {
+            val cell = tabCells[i]
+            if (cell.width == 0) { cell.post { movePill(i, false) }; return }
+            tabPill.layoutParams = tabPill.layoutParams.apply { width = cell.width; height = cell.height }
+            tabPill.translationY = cell.top.toFloat()
+            val from = tabPill.translationX
+            val to = cell.left.toFloat()
+            pillMove?.cancel()
+            if (!glide) { tabPill.translationX = to; tabPill.scaleX = 1f; return }
+            pillMove = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 520
+                addUpdateListener { a ->
+                    val t = a.animatedFraction
+                    tabPill.translationX = from + (to - from) * Motion.spring.getInterpolation(t)
+                    tabPill.scaleX = 1f + 0.18f * Math.sin(Math.PI * minOf(1f, t * 1.6f)).toFloat()
+                }
+                start()
+            }
+        }
         fun select(i: Int) {
             val from = mainTab
             mainTab = i
+            movePill(i, glide = from != i)
             pages.forEachIndexed { j, v -> v.visibility = if (j == i) View.VISIBLE else View.GONE }
             if (from != i) {
                 // the new page glides in from the side it sits on, the tab's icon gives a small bounce
@@ -1105,11 +1196,10 @@ class MainActivity : Activity() {
                 .hideSoftInputFromWindow(search.windowToken, 0)
         }
         tabCells.forEachIndexed { i, t -> t.onTap { select(i) } }
-        val bar = LinearLayout(this).apply {
-            background = sheet(32) // solid: rows scrolling under it don't show through the labels
-            elevation = dp(12).toFloat()
-            setPadding(dp(6), dp(6), dp(6), dp(6))
-            tabCells.forEach { addView(it, LinearLayout.LayoutParams(0, dp(56), 1f)) }
+        val bar = Glass(this, 32, content).apply { // frosted: pages scroll under it, blurred
+            elevation = dp(8).toFloat()
+            addView(tabPill, FrameLayout.LayoutParams(0, 0))
+            addView(tabRow, FrameLayout.LayoutParams(-1, -2))
         }
         // the bar floats over the content, clear of the phone's own gesture bar
         val barLp = FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply { setMargins(dp(20), 0, dp(20), dp(12)) }
@@ -1381,7 +1471,7 @@ class MainActivity : Activity() {
                 MainState.forget?.invoke(id) ?: saved.remove(id)
                 refreshUi?.invoke()
             }
-            .show()
+            .showGlass()
     }
 
     private val redraw = { refreshUi?.invoke(); Unit }

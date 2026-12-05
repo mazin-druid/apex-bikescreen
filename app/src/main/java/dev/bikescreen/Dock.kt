@@ -442,7 +442,7 @@ class BikeActivity : Activity() {
             .setMessage("Apex stops here and asks which phone this is, so you can use it as your main phone instead.")
             .setNegativeButton("Stay", null)
             .setPositiveButton("Leave") { _, _ -> changeRole() }
-            .show()
+            .showGlass()
     }
 
     /** Like Exit, but forgets the bike role: Apex opens on "Which phone is this?". */
@@ -1616,17 +1616,19 @@ class BikeActivity : Activity() {
             addView(text(16f, bold = true).apply { text = "Volume"; gravity = Gravity.CENTER }, LinearLayout.LayoutParams(0, -2, 1f))
             addView(roundButton("plus", 52, Palette.CARD) { send("VUP"); bumpControls() }, LinearLayout.LayoutParams(dp(52), dp(52)))
         }
-        val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = sheet(30) // tiles with text: near-solid
+        // frosted, like ColorOS's control centre: the dashboard shows through blurred; the tiles stay solid
+        val panel = Glass(this, 30, dashboard, appArea).apply {
             elevation = dp(16).toFloat()
-            setPadding(dp(12), dp(12), dp(12), dp(12))
             isClickable = true // taps inside don't close it
-            addView(grid, LinearLayout.LayoutParams(-1, -2))
-            addView(volume, LinearLayout.LayoutParams(-1, -2).apply { val m = dp(5); setMargins(m, m, m, m) })
+            addView(LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(12), dp(12), dp(12), dp(12))
+                addView(grid, LinearLayout.LayoutParams(-1, -2))
+                addView(volume, LinearLayout.LayoutParams(-1, -2).apply { val m = dp(5); setMargins(m, m, m, m) })
+            }, FrameLayout.LayoutParams(-1, -2))
         }
         val scrim = FrameLayout(this).apply {
-            setBackgroundColor(0x66000000)
+            setBackgroundColor(if (Palette.dark) 0x59000000 else 0x29000000) // the blur does the separating
             isClickable = true
             setOnClickListener { hideControls() } // tap outside closes
             addView(panel, FrameLayout.LayoutParams(if (landscape) minOf(dp(780), resources.displayMetrics.widthPixels - dp(24)) else dp(360), -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {

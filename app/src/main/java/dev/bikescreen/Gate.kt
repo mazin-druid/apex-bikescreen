@@ -128,5 +128,5 @@ private fun Activity.askNow(once: Gate.Once, needs: List<Need>) {
         .setMessage(n.why)
         .setNegativeButton("Later", null)
         .setPositiveButton("Turn on") { _, _ -> runCatching { n.open() } }
-        .show()
+        .showGlass()
 }

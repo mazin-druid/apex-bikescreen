@@ -33,6 +33,7 @@ import java.io.IOException
 import java.net.ServerSocket
 import java.net.Socket
 import kotlin.math.hypot
+import kotlin.math.ceil
 import kotlin.math.min
 
 /*
@@ -142,10 +143,13 @@ class MirrorService : Service() {
         try {
             ServerSocket(PORT).use { ss ->
                 server = ss
+                var last: Pair<Socket, Thread>? = null
                 while (running) {
                     val s = ss.accept()
-                    runCatching { session(s) }
-                    runCatching { s.close() }
+                    // the bike only wants its newest connection: one it gave up on may still be open and
+                    // would hold the screen forever, so a new one always takes over
+                    last?.let { (old, t) -> runCatching { old.close() }; t.join(3000) }
+                    last = s to Thread({ runCatching { session(s) }; runCatching { s.close() } }, "bikescreen-mirror-session").apply { start() }
                 }
             }
         } catch (e: IOException) {
@@ -165,8 +169,15 @@ class MirrorService : Service() {
 
         // turn the phone to the bike's shape (a mirror can only be as wide as the phone is turned),
         // then fit the phone's screen into the bike's stage, keeping its shape
-        PhoneRotation.match(this, landscape = boxW > boxH)
-        val bounds = getSystemService(WindowManager::class.java).maximumWindowMetrics.bounds
+        val landscape = boxW > boxH
+        PhoneRotation.match(this, landscape)
+        val wm = getSystemService(WindowManager::class.java)
+        // the turn lands a moment later: measure once it has, or the picture gets the old shape
+        val turnBy = System.currentTimeMillis() + 2000
+        while ((wm.maximumWindowMetrics.bounds.let { it.width() > it.height() }) != landscape &&
+            System.currentTimeMillis() < turnBy) Thread.sleep(50)
+        val metrics = wm.maximumWindowMetrics
+        val bounds = metrics.bounds
         val phoneW = bounds.width()
         val phoneH = bounds.height()
         val scale = min(boxW.toFloat() / phoneW, boxH.toFloat() / phoneH).coerceAtMost(1f)
@@ -184,6 +195,7 @@ class MirrorService : Service() {
             setInteger(MediaFormat.KEY_PRIORITY, 0) // realtime, low latency: same as the helper's stream
             setInteger(MediaFormat.KEY_LATENCY, 1)
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000)
+            setInteger("vendor.qti-ext-enc-low-latency.enable", 1) // Snapdragon: encode each frame at once (others ignore it)
         }, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
         val surface = codec.createInputSurface()
         codec.start()
@@ -198,10 +210,26 @@ class MirrorService : Service() {
         }
 
         try {
-            out.writeByte(0); out.writeInt(w); out.writeInt(h); out.flush()
-            Thread({ controls(input, socket, w, h, phoneW, phoneH) }, "bikescreen-mirror-controls").apply { isDaemon = true; start() }
+            out.writeByte(0); out.writeInt(w); out.writeInt(h)
+            // the picture is the screen scaled by [fit] and centred: rounding w and h to the encoder's
+            // multiple of 8 leaves a thin black bar at two edges
+            val fit = min(w.toFloat() / phoneW, h.toFloat() / phoneH)
+            val ox = (w - phoneW * fit) / 2
+            val oy = (h - phoneH * fit) / 2
+            // the status bar (blanked in recordings on ColorOS) and the camera cutout are black in the
+            // picture: tell the bike so it can hide them. Only bikes that ask understand this message.
+            if (hello.getOrNull(6) == "crop") {
+                val i = metrics.windowInsets.getInsetsIgnoringVisibility(
+                    android.view.WindowInsets.Type.statusBars() or android.view.WindowInsets.Type.displayCutout())
+                out.writeByte(3)
+                out.writeInt(ceil(ox + i.left * fit).toInt()); out.writeInt(ceil(oy + i.top * fit).toInt())
+                out.writeInt(ceil(ox + i.right * fit).toInt()); out.writeInt(ceil(oy + i.bottom * fit).toInt())
+            }
+            out.flush()
+            Thread({ controls(input, out, socket, fit, ox, oy) }, "bikescreen-mirror-controls").apply { isDaemon = true; start() }
             val info = MediaCodec.BufferInfo()
             var bytes = ByteArray(0)
+            var encodeSum = 0L; var encoded = 0; var noteAt = System.nanoTime() // timing notes (debug)
             while (!socket.isClosed && running) {
                 val i = codec.dequeueOutputBuffer(info, 200_000)
                 if (i < 0) continue
@@ -210,8 +238,18 @@ class MirrorService : Service() {
                     if (bytes.size < info.size) bytes = ByteArray(info.size)
                     buf.position(info.offset)
                     buf.get(bytes, 0, info.size)
-                    out.writeByte(1); out.writeInt(info.flags); out.writeLong(info.presentationTimeUs)
-                    out.writeInt(info.size); out.write(bytes, 0, info.size); out.flush()
+                    synchronized(out) { // the controls thread answers pings on the same stream
+                        out.writeByte(1); out.writeInt(info.flags); out.writeLong(info.presentationTimeUs)
+                        out.writeInt(info.size); out.write(bytes, 0, info.size); out.flush()
+                    }
+                    if (BuildConfig.DEBUG && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+                        val now = System.nanoTime()
+                        encodeSum += now / 1000 - info.presentationTimeUs; encoded++ // captured -> encoded and sent
+                        if (now - noteAt > 2_000_000_000L) {
+                            lagLog("phone: ${encoded * 1_000_000_000L / (now - noteAt)} fps sent, ${w}x$h, capture to sent ${encodeSum / encoded / 1000} ms")
+                            encodeSum = 0; encoded = 0; noteAt = now
+                        }
+                    }
                 }
                 codec.releaseOutputBuffer(i, false)
             }
@@ -237,7 +275,7 @@ class MirrorService : Service() {
     }
 
     /** Bike commands, mapped from video pixels to real screen pixels. */
-    private fun controls(input: DataInputStream, socket: Socket, w: Int, h: Int, phoneW: Int, phoneH: Int) {
+    private fun controls(input: DataInputStream, out: DataOutputStream, socket: Socket, fit: Float, ox: Float, oy: Float) {
         try {
             while (true) {
                 val p = input.readUTF().split(' ')
@@ -245,9 +283,10 @@ class MirrorService : Service() {
                 when (p[0]) {
                     "OPEN" -> p.getOrNull(1)?.let { pkg -> main.post { open(pkg) } }
                     "KEY" -> if (p.getOrNull(1) == "4") main.post { touch?.back() }
+                    "PING" -> p.getOrNull(1)?.toLongOrNull()?.let { t -> synchronized(out) { out.writeByte(4); out.writeLong(t); out.flush() } }
                     "TOUCH" -> if (p.size >= 4) {
-                        val x = p[2].toFloat() * phoneW / w
-                        val y = p[3].toFloat() * phoneH / h
+                        val x = (p[2].toFloat() - ox) / fit
+                        val y = (p[3].toFloat() - oy) / fit
                         val action = p[1].toInt()
                         main.post { touch?.touch(action, x, y) }
                     }
@@ -359,14 +398,54 @@ class TouchService : AccessibilityService() {
         startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
-    /** Collects a finger stroke and replays it as one gesture when the finger lifts (tap, hold, swipe, drag). */
+    // the finger as it moves: each piece continues the last, so Maps pans while you drag, not after
+    private var live: GestureDescription.StrokeDescription? = null
+    private var liveFailed = false
+    private var last = PointF()
+    private var lastAt = 0L
+
+    /** Follows a finger live (tap, hold, swipe, drag); if this phone refuses the live pieces, replays it on lift. */
     fun touch(action: Int, x: Float, y: Float) {
+        val now = SystemClock.uptimeMillis()
         when (action) {
-            0 -> { points.clear(); points += PointF(x, y); downAt = SystemClock.uptimeMillis() }
-            2 -> points.lastOrNull()?.let { if (hypot(x - it.x, y - it.y) > 6f) points += PointF(x, y) }
-            1 -> { if (points.isNotEmpty()) { points += PointF(x, y); replay() } }
-            else -> points.clear()
+            0 -> {
+                points.clear(); points += PointF(x, y); downAt = now
+                liveFailed = false; last = PointF(x, y); lastAt = now
+                live = send(GestureDescription.StrokeDescription(Path().apply { moveTo(x, y) }, 0, 1, true))
+            }
+            2 -> points.lastOrNull()?.let {
+                if (hypot(x - it.x, y - it.y) > 6f) {
+                    points += PointF(x, y)
+                    if (now - lastAt >= 16) step(x, y, now, more = true) // ~60 pieces a second is plenty
+                }
+            }
+            1 -> if (points.isNotEmpty()) {
+                points += PointF(x, y)
+                if (live != null && !liveFailed) step(x, y, now, more = false) else replay()
+                live = null
+            }
+            else -> { points.clear(); if (live != null && !liveFailed) step(last.x, last.y, now, more = false); live = null }
         }
+    }
+
+    /** The next piece, from where the finger was to where it is now, at the finger's own speed. */
+    private fun step(x: Float, y: Float, now: Long, more: Boolean) {
+        val prev = live ?: return
+        val moved = x != last.x || y != last.y
+        val path = Path().apply { moveTo(last.x, last.y); if (moved) lineTo(x, y) }
+        // a still finger lifts at once (the hold already happened for real); a moving one keeps its pace
+        val duration = if (moved) (now - lastAt).coerceIn(1L, 40L) else 1L
+        live = send(prev.continueStroke(path, 0, duration, more))
+        last = PointF(x, y); lastAt = now
+    }
+
+    private fun send(stroke: GestureDescription.StrokeDescription): GestureDescription.StrokeDescription {
+        val ok = dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), object : GestureResultCallback() {
+            // a piece is cancelled when the next one takes over: only the newest failing counts
+            override fun onCancelled(g: GestureDescription?) { if (stroke === live) liveFailed = true }
+        }, null)
+        if (!ok) liveFailed = true
+        return stroke
     }
 
     private fun replay() {
