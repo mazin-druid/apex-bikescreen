@@ -41,13 +41,42 @@ paste `https://github.com/mazin-druid/apex-bikescreen`
 ([or tap here on your phone](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/mazin-druid/apex-bikescreen)).
 It tells you when a new version is out and installs it.
 
-## Set up
-1. Open Apex on the spare phone, choose **Bike screen**. It shows a QR code.
-2. Open Apex on your phone, choose **Main phone**, and scan that code. That's the whole pairing.
-3. On the main phone, the **Setup** tab lists what's still needed (notification access, Touch
-   control, battery). Each row opens the right Settings screen.
-4. For the live map on the bike: **Setup → Apps on the bike → Fix**, then **Share screen** at the
-   start of each ride.
+## Set up (pairing the two phones)
+Install Apex on **both** phones first. Turn on **Bluetooth, Wi-Fi and Location** on both.
+There is no Bluetooth pairing in Android settings: the QR code does everything.
+
+**On the handlebar phone (the spare one)**
+1. Open Apex and tap **Bike screen**.
+2. Allow what Android asks for (location, nearby devices, notifications).
+3. A **QR code** appears with "Pair with your phone". Leave it on screen.
+
+**On your main phone (the one in your pocket)**
+
+4. Open Apex and tap **Main phone**, then allow what Android asks for.
+5. On the **Home** tab tap **Scan the bike's code** and point the camera at the QR code on the bike
+   phone. (No button? The phones may already be connected: Home shows your bike as **Connected**.)
+6. If it asks to join or save a Wi-Fi network named `DIRECT-bs-...`, tap **Connect** / **Save**.
+   That's the bike phone's own Wi-Fi.
+7. After a few seconds Home shows your bike as **Connected**, and the bike screen shows turns and
+   music instead of the QR code. You only scan once; after that they find each other by themselves.
+
+**Then finish Setup** (main phone, **Setup** tab): every row with **Fix** opens the right Settings
+screen. Turn on Notification access (Maps turns and music), Touch control, and Battery unrestricted.
+- **Touch control greyed out?** Android blocks it for downloaded apps at first. Go to
+  *Settings → Apps → Apex → ⋮ (top right) → Allow restricted settings*, then try again.
+- **Live map on the bike:** Setup → **Apps on the bike** → **Fix**, then choose **Share entire
+  screen** and **Start**. You do this at the start of each ride.
+
+**Start riding:** start navigation in Google Maps on the main phone. The bike screen shows the
+turns, and the ride starts recording by itself.
+
+**Not connecting?**
+- Keep the phones within a few metres for the first scan.
+- On the bike phone, Location must be on: Android needs it to start the bike's Wi-Fi.
+- Set Apex's battery to **Unrestricted** on both phones (Settings → Apps → Apex → Battery).
+  Xiaomi, Samsung, Realme and OnePlus phones like to stop apps in the background.
+- Still stuck? On the bike phone, tap the top bar → **Check connection**: it tests every link and
+  says what's wrong.
 
 **Map stuck on "Connecting"?** A VPN on the main phone (Proton VPN and others) can block the link
 between the phones. Turn on the VPN's "Allow LAN connections" or exclude Apex from it, or turn the
