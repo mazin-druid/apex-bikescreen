@@ -36,6 +36,11 @@ Ride data in these is a demo.
 
 Updates: install the newer APK over the old one; your rides and settings stay.
 
+**Automatic updates:** install [Obtainium](https://github.com/ImranR98/Obtainium), tap Add App and
+paste `https://github.com/mazin-druid/apex-bikescreen`
+([or tap here on your phone](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/mazin-druid/apex-bikescreen)).
+It tells you when a new version is out and installs it.
+
 ## Set up
 1. Open Apex on the spare phone, choose **Bike screen**. It shows a QR code.
 2. Open Apex on your phone, choose **Main phone**, and scan that code. That's the whole pairing.
