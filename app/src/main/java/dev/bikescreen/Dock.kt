@@ -420,6 +420,7 @@ class BikeActivity : Activity() {
     /** Back from the quick-settings shade (Bluetooth, Wi-Fi or Location switched off there). */
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && android.os.Build.VERSION.SDK_INT < 30) hideSystemBars() // Android 10 shows the bars again after a dialog
         if (hasFocus) checkGate()
     }
 

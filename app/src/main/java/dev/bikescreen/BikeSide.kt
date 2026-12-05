@@ -354,7 +354,10 @@ class BikeLinkService : Service() {
 
     private fun startAdvertising() {
         if (advertising || server == null) return
-        val adv = bt.adapter?.bluetoothLeAdvertiser ?: return status("Turn on Bluetooth")
+        // on but no advertiser: the chip can't be found by other phones (some older or cheap phones)
+        val adv = bt.adapter?.bluetoothLeAdvertiser ?: return status(
+            if (bt.adapter?.isEnabled == true) "This phone's Bluetooth can't be found by other phones, so it can't be the bike screen"
+            else "Turn on Bluetooth")
         val settings = AdvertiseSettings.Builder()
             .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY) // bike phone is on bike power
             .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_MEDIUM)
