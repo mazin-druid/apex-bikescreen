@@ -19,8 +19,13 @@ import kotlin.math.cos
 /** BIKE phone: one ride, as a full report that can be shared as an image. */
 object RideReport {
 
-    /** The route, coloured by speed (green calm → amber → red fast), start and end dots, hardest corner. */
-    class RouteView(ctx: Context, private val pts: List<RideTrack.Pt>, private val corner: Pair<Double, Double>?, private val cornerDeg: Int) : View(ctx) {
+    const val BRAKE_COLOR = 0xFFE5484D.toInt()
+    val LAUNCH_COLOR = Palette.PURPLE
+
+    /** The route, coloured by speed (green calm → amber → red fast), start and end dots, hard brakes and launches, hardest corner. */
+    class RouteView(ctx: Context, private val pts: List<RideTrack.Pt>, private val corner: Pair<Double, Double>?, private val cornerDeg: Int,
+                    private val marks: List<RideTrack.Mark> = emptyList()) : View(ctx) {
+        private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = ctx.dp(2).toFloat(); color = Palette.CARD }
         private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
             strokeWidth = ctx.dp(5).toFloat()
@@ -51,6 +56,10 @@ object RideReport {
                 c.drawLine(x(pts[i - 1].lon), y(pts[i - 1].lat), x(pts[i].lon), y(pts[i].lat), line)
             }
             val r = context.dp(7).toFloat()
+            for (m in marks) {
+                dot.color = if (m.brake) BRAKE_COLOR else LAUNCH_COLOR
+                c.drawCircle(x(m.lon), y(m.lat), r * 0.75f, dot); c.drawCircle(x(m.lon), y(m.lat), r * 0.75f, ring)
+            }
             dot.color = Palette.GREEN; c.drawCircle(x(pts[0].lon), y(pts[0].lat), r, dot)
             dot.color = Palette.TEXT; c.drawCircle(x(pts.last().lon), y(pts.last().lat), r, dot)
             corner?.let { (la, lo) ->
@@ -66,6 +75,50 @@ object RideReport {
             val ev = android.animation.ArgbEvaluator()
             return if (f < 0.5f) ev.evaluate(f * 2, Palette.GREEN, Palette.AMBER) as Int
             else ev.evaluate((f - 0.5f) * 2, Palette.AMBER, Palette.RED) as Int
+        }
+    }
+
+    /** Speed (blue line) and height (grey hills) along the ride's distance. Stops take no distance, so they don't show. */
+    class ChartView(ctx: Context, private val pts: List<RideTrack.Pt>) : View(ctx) {
+        private val speed = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; strokeWidth = ctx.dp(5) / 2f; color = Palette.SIGN; strokeJoin = Paint.Join.ROUND
+        }
+        private val hills = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.DIM and 0x00FFFFFF or 0x38000000 }
+        private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = ctx.dp(12).toFloat(); color = Palette.DIM }
+
+        override fun onDraw(c: Canvas) {
+            if (pts.size < 2) return
+            val d = DoubleArray(pts.size)
+            for (i in 1 until pts.size) d[i] = d[i - 1] + RideTrack.distance(pts[i - 1].lat, pts[i - 1].lon, pts[i].lat, pts[i].lon)
+            val total = d.last().coerceAtLeast(1.0)
+            val l = context.dp(16).toFloat(); val r = width - l
+            val top = context.dp(30).toFloat(); val bottom = height - context.dp(26).toFloat()
+            fun x(i: Int) = (l + (r - l) * d[i] / total).toFloat()
+            // height: relative to the ride's lowest point; a flat ride stays flat (at least 40 m of scale)
+            val alts = pts.indices.filter { pts[it].alt != null }
+            var rise = 0
+            if (alts.size >= 2) {
+                val lo = alts.minOf { pts[it].alt!! }; val hi = alts.maxOf { pts[it].alt!! }
+                rise = (hi - lo).toInt()
+                val span = maxOf(hi - lo, 40.0)
+                c.drawPath(Path().apply {
+                    moveTo(x(alts.first()), bottom)
+                    alts.forEach { lineTo(x(it), (bottom - (bottom - top) * 0.8 * (pts[it].alt!! - lo) / span).toFloat()) }
+                    lineTo(x(alts.last()), bottom); close()
+                }, hills)
+            }
+            val topKmh = pts.maxOf { it.kmh }.coerceAtLeast(1)
+            c.drawPath(Path().apply {
+                pts.indices.forEach { i -> val y = bottom - (bottom - top) * pts[i].kmh / topKmh; if (i == 0) moveTo(x(i), y) else lineTo(x(i), y) }
+            }, speed)
+            val f = java.util.Locale.getDefault()
+            label.textAlign = Paint.Align.LEFT; label.color = Palette.SIGN
+            c.drawText("Speed  ·  top $topKmh km/h", l, top - context.dp(12), label)
+            label.color = Palette.DIM
+            c.drawText("0 km", l, height - context.dp(8).toFloat(), label)
+            label.textAlign = Paint.Align.RIGHT
+            if (alts.size >= 2) c.drawText("Height  ·  $rise m from lowest to highest", r, top - context.dp(12), label)
+            c.drawText(String.format(f, "%.1f km", total / 1000), r, height - context.dp(8).toFloat(), label)
         }
     }
 
@@ -92,8 +145,20 @@ object RideReport {
             val corner = if (ride.cornerLat != null && ride.cornerLon != null) ride.cornerLat to ride.cornerLon else null
             content.addView(FrameLayout(ctx).apply {
                 background = ctx.rounded(Palette.CARD, 24)
-                addView(RouteView(ctx, track, corner, ride.hardestCorner), FrameLayout.LayoutParams(-1, -1))
+                addView(RouteView(ctx, track, corner, ride.hardestCorner, ride.marks), FrameLayout.LayoutParams(-1, -1))
             }, LinearLayout.LayoutParams(-1, ctx.dp(260)).apply { topMargin = ctx.dp(16) })
+            if (ride.marks.isNotEmpty()) content.addView(ctx.text(13f, Palette.DIM).apply {
+                text = android.text.SpannableStringBuilder().apply {
+                    fun dot(color: Int) { val s = length; append("●"); setSpan(android.text.style.ForegroundColorSpan(color), s, length, 0) }
+                    if (ride.marks.any { it.brake }) { dot(BRAKE_COLOR); append(" Hard braking      ") }
+                    if (ride.marks.any { !it.brake }) { dot(LAUNCH_COLOR); append(" Hard acceleration") }
+                }
+                setPadding(ctx.dp(8), ctx.dp(8), 0, 0)
+            })
+            content.addView(FrameLayout(ctx).apply {
+                background = ctx.rounded(Palette.CARD, 24)
+                addView(ChartView(ctx, track), FrameLayout.LayoutParams(-1, -1))
+            }, LinearLayout.LayoutParams(-1, ctx.dp(170)).apply { topMargin = ctx.dp(10) })
         }
 
         // headline numbers, 2 per row
@@ -111,8 +176,9 @@ object RideReport {
         val rows = listOfNotNull(
             row(stat("${f1(ride.km)} km", "Distance"), stat("${ride.minutes} min", "Riding time")),
             row(stat("${ride.avgKmh.toInt()} km/h", "Average"), stat("${ride.topKmh} km/h", "Top speed")),
-            if (ride.climb > 0 || ride.maxAlt != null)
-                row(stat("${ride.climb} m", "Climbed"), stat(ride.maxAlt?.let { "$it m" } ?: "—", "Highest point")) else null,
+            if (ride.stops > 0) row(stat("${ride.stops}", if (ride.stops == 1) "Stop" else "Stops"),
+                stat(if (ride.stoppedS < 60) "${ride.stoppedS} s" else "${ride.stoppedS / 60} min", "Stopped")) else null,
+            if (ride.climb > 0 || ride.descent > 0) row(stat("${ride.climb} m", "Climbed"), stat("${ride.descent} m", "Descended")) else null,
         )
         rows.forEach { content.addView(it, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ctx.dp(10) }) }
 
@@ -142,7 +208,8 @@ object RideReport {
             ride.best060?.let { "0–60 km/h" to "${f1(it)} s" },
             ride.best0100?.let { "0–100 km/h" to "${f1(it)} s" },
             (ride.brake >= 5).takeIf { it }?.let { "Hardest stop" to "${f1(ride.brake / 3.6 / 9.81)} g" },
-            per100?.let { "Harsh moments" to "${ride.harsh}  ·  ${f1(it)} per 100 km" },
+            per100?.let { "Harsh moments" to "${ride.harsh}  ·  ${f1(it)} per 100 km" + if (track.size >= 2 && ride.marks.isNotEmpty()) "  ·  on the map" else "" },
+            ride.maxAlt?.let { "Highest point" to "$it m above sea" },
             (ride.hardestCorner > 0).takeIf { it }?.let { "Hardest corner" to "${ride.hardestCorner}°" + if (track.size >= 2 && ride.cornerLat != null) "  ·  on the map" else "" },
             (ride.nightPct > 0).takeIf { it }?.let { "After dark" to "${ride.nightPct}% of the ride" },
         )

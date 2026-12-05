@@ -26,13 +26,38 @@ class RideTrackTest {
         assertEquals(1, t.cornersLeft); assertEquals(1, t.cornersRight); assertEquals(32, t.hardestCornerDeg)
     }
 
-    @Test fun climbIgnoresWobble() {
+    private fun ride(t: RideTrack, alts: List<Double>) { var lat = 12.0; alts.forEach { a -> lat += 0.001; t.location(lat, 77.0, a, 5f, 30) } }
+
+    @Test fun flatRoadWobbleIsNoClimb() {
         val t = RideTrack()
-        var lat = 12.0
-        // wobbles 3 m then climbs 30 m in 6 m steps
-        listOf(100.0, 103.0, 100.0, 106.0, 112.0, 118.0, 124.0, 130.0).forEach { a -> lat += 0.001; t.location(lat, 77.0, a, 5f, 30) }
-        assertEquals(30.0, t.climb, 0.1)
-        assertTrue(t.gpsMeters > 700)
+        ride(t, List(40) { if (it % 2 == 0) 100.0 else 108.0 }) // GPS height jumping 8 m every fix
+        assertEquals(0.0, t.climb, 0.1); assertEquals(0.0, t.descent, 0.1)
+        assertTrue(t.gpsMeters > 4000)
+    }
+
+    @Test fun climbThenDescend() {
+        val t = RideTrack()
+        ride(t, List(21) { 100.0 + it * 5 } + List(15) { 200.0 } + List(21) { 200.0 - it * 5 } + List(15) { 100.0 })
+        assertTrue("climb ${t.climb}", t.climb in 92.0..100.0)
+        assertTrue("descent ${t.descent}", t.descent in 92.0..100.0)
+        assertEquals(200.0, t.maxAlt!!, 1.0)
+        assertTrue(t.points.all { it.alt != null })
+    }
+
+    @Test fun stopsCountOnlyBetweenMoving() {
+        val t = RideTrack()
+        // wait 10 s, ride, a 2 s dip (not a stop), ride, 20 s at a light, ride, then stand 30 s at the end
+        val kmh = List(10) { 0 } + List(10) { 40 } + List(2) { 0 } + List(10) { 40 } + List(20) { 0 } + List(10) { 40 } + List(30) { 0 }
+        kmh.forEachIndexed { i, k -> t.speed(k, i * 1000L) }
+        assertEquals(1, t.stops); assertEquals(20_000L, t.stoppedMs)
+    }
+
+    @Test fun harshMomentsArePinned() {
+        val t = RideTrack()
+        t.harsh(true) // no fix yet: nothing to pin
+        t.location(12.0, 77.0, null, 5f, 30)
+        t.harsh(true); t.harsh(false)
+        assertEquals(listOf(RideTrack.Mark(12.0, 77.0, true), RideTrack.Mark(12.0, 77.0, false)), t.marks)
     }
 
     @Test fun nightAndDay() {

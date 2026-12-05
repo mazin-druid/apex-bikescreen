@@ -3,6 +3,16 @@
 All notable changes to BikeScreen. Versions are the app's `versionName`;
 each debug APK is named `BikeScreen-v<version>-debug.apk`.
 
+## v0.56.0
+- **Ride reports show stops:** how many times you stopped (3 s or more between moving) and for how
+  long. Waiting before setting off or after arriving doesn't count.
+- **Hard braking and hard acceleration are marked on the route map**, with a legend.
+- **Speed and height chart** under the map, along the ride's distance.
+- **Height you can trust:** height is now above sea level (raw GPS height is 60-100 m off in India),
+  fixes with poor height accuracy are skipped, readings are smoothed, and climb counts only in
+  8 m steps, so a flat road no longer adds up to a big climb. New: Descended. Highest point needs
+  Android 14+.
+
 ## v0.55.0
 - **No more black bands on the bike's map.** The status bar (blanked by ColorOS while sharing) and
   the camera cutout strip are cropped off; the map fills the width.

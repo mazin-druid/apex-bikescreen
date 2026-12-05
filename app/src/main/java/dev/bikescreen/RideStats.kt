@@ -47,10 +47,14 @@ class RideStats(
     }
 
     private var harshNow = false
+    /** HARSH_ACCEL or HARSH_BRAKE when the last update was harsh (even if it also reported a stop), else NONE. */
+    var lastHarsh = Event.NONE
+        private set
 
     fun update(kmh: Int, tMs: Long): Event {
         var event = Event.NONE
         harshNow = false
+        lastHarsh = Event.NONE
         if (lastKmh >= 0) {
             val dt = (tMs - lastT).coerceAtLeast(1)
             val fresh = dt <= 5_000 // a long gap (no data) says nothing about acceleration
@@ -77,6 +81,7 @@ class RideStats(
                 else -> harsh
             }
             harshNow = harsh != Event.NONE
+            lastHarsh = harsh
             if (harshNow) {
                 harshEvents++
                 smooth = (smooth - HARSH_COST).coerceAtLeast(0)

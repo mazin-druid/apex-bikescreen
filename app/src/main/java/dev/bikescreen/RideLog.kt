@@ -1,12 +1,15 @@
 package dev.bikescreen
 
 import android.content.Context
+import android.location.Location
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import kotlin.math.roundToInt
 
 /**
  * BIKE phone: ride history (files/rides.jsonl, one ride per line) plus each ride's route
- * (files/tracks/<start>.csv: lat,lon,kmh). A ride runs from Start to End (or a Maps route).
+ * (files/tracks/<start>.csv: lat,lon,kmh[,metres above sea]). A ride runs from Start to End (or a Maps route).
  */
 object RideLog {
     data class Ride(
@@ -18,6 +21,8 @@ object RideLog {
         val best060: Double? = null, val best0100: Double? = null, val brake: Double = 0.0,
         val nightPct: Int = 0, val lat: Double? = null, val lon: Double? = null,
         val weather: String? = null,
+        val stops: Int = 0, val stoppedS: Int = 0, val descent: Int = 0,
+        val marks: List<RideTrack.Mark> = emptyList(),
     ) {
         // ponytail: minutes are whole, so a short ride's average runs high; capped at the top speed
         val avgKmh get() = if (minutes > 0) (km / (minutes / 60.0)).coerceAtMost(topKmh.toDouble()) else 0.0
@@ -36,7 +41,11 @@ object RideLog {
             j.optDouble("km", 0.0), j.optInt("climb"), j.optI("maxAlt"),
             j.optInt("cL"), j.optInt("cR"), j.optInt("cMax"), j.optD("cLat"), j.optD("cLon"),
             j.optD("b60"), j.optD("b100"), j.optDouble("brake", 0.0), j.optInt("night"),
-            j.optD("lat"), j.optD("lon"), j.optString("wx").ifEmpty { null })
+            j.optD("lat"), j.optD("lon"), j.optString("wx").ifEmpty { null },
+            j.optInt("stops"), j.optInt("stopS"), j.optInt("desc"),
+            j.optJSONArray("marks")?.let { a ->
+                (0 until a.length()).map { i -> a.getJSONArray(i).let { m -> RideTrack.Mark(m.getDouble(0), m.getDouble(1), m.getInt(2) == 1) } }
+            } ?: emptyList())
     }.getOrNull()
 
     fun encode(x: Ride): String =
@@ -46,7 +55,21 @@ object RideLog {
             .put("cL", x.cornersL).put("cR", x.cornersR).put("cMax", x.hardestCorner)
             .putOpt("cLat", x.cornerLat).putOpt("cLon", x.cornerLon)
             .putOpt("b60", x.best060).putOpt("b100", x.best0100).put("brake", x.brake).put("night", x.nightPct)
-            .putOpt("lat", x.lat).putOpt("lon", x.lon).putOpt("wx", x.weather).toString()
+            .putOpt("lat", x.lat).putOpt("lon", x.lon).putOpt("wx", x.weather)
+            .put("stops", x.stops).put("stopS", x.stoppedS).put("desc", x.descent)
+            .putOpt("marks", x.marks.takeIf { it.isNotEmpty() }?.let { ms ->
+                JSONArray(ms.map { JSONArray(listOf(round5(it.lat), round5(it.lon), if (it.brake) 1 else 0)) })
+            }).toString()
+
+    private fun round5(d: Double) = kotlin.math.round(d * 100_000) / 100_000
+
+    /** One route point as a line: ~1 m precision, height in whole metres when known. */
+    private fun line(p: RideTrack.Pt) =
+        "%.5f,%.5f,%d".format(java.util.Locale.US, p.lat, p.lon, p.kmh) + (p.alt?.let { ",${it.roundToInt()}" } ?: "")
+
+    private fun parse(l: String): RideTrack.Pt? = l.split(',').takeIf { it.size in 3..4 }?.let {
+        runCatching { RideTrack.Pt(it[0].toDouble(), it[1].toDouble(), it[2].toInt(), it.getOrNull(3)?.toDouble()) }.getOrNull()
+    }
 
     fun all(ctx: Context): List<Ride> = runCatching { file(ctx).readLines().mapNotNull { decode(it) } }.getOrDefault(emptyList())
 
@@ -58,18 +81,14 @@ object RideLog {
         val t = track(ctx, r.start)
         val step = (t.size + 399) / 400
         val thin = t.filterIndexed { i, _ -> step <= 1 || i % step == 0 || i == t.size - 1 }
-        return (encode(r) + "\n" + thin.joinToString("\n") { "%.5f,%.5f,%d".format(java.util.Locale.US, it.lat, it.lon, it.kmh) })
-            .toByteArray()
+        return (encode(r) + "\n" + thin.joinToString("\n") { line(it) }).toByteArray()
     }
 
     /** The main phone's side of [pack]: save the ride and its route there too. */
     fun unpack(ctx: Context, bytes: ByteArray): Ride? {
         val lines = String(bytes).split('\n')
         val r = decode(lines.firstOrNull() ?: return null) ?: return null
-        val pts = lines.drop(1).mapNotNull { l ->
-            l.split(',').takeIf { it.size == 3 }?.let { runCatching { RideTrack.Pt(it[0].toDouble(), it[1].toDouble(), it[2].toInt()) }.getOrNull() }
-        }
-        save(ctx, r, pts)
+        save(ctx, r, lines.drop(1).mapNotNull { parse(it) })
         return r
     }
 
@@ -78,13 +97,11 @@ object RideLog {
         val rides = (all(ctx).filter { it.start != r.start } + r).sortedBy { it.start }
         rides.dropLast(200).forEach { trackFile(ctx, it.start).delete() }
         file(ctx).writeText(rides.takeLast(200).joinToString("\n") { encode(it) })
-        if (track != null) trackFile(ctx, r.start).writeText(track.joinToString("\n") { "${it.lat},${it.lon},${it.kmh}" })
+        if (track != null) trackFile(ctx, r.start).writeText(track.joinToString("\n") { line(it) })
     }
 
     fun track(ctx: Context, start: Long): List<RideTrack.Pt> = runCatching {
-        trackFile(ctx, start).readLines().mapNotNull { l ->
-            l.split(',').takeIf { it.size == 3 }?.let { RideTrack.Pt(it[0].toDouble(), it[1].toDouble(), it[2].toInt()) }
-        }
+        trackFile(ctx, start).readLines().mapNotNull { parse(it) }
     }.getOrDefault(emptyList())
 
     fun clear(ctx: Context) { file(ctx).delete(); File(ctx.filesDir, "tracks").deleteRecursively() }
@@ -112,5 +129,26 @@ object RideLog {
         in 51..57 -> "Drizzle"; 61, 80 -> "Light rain"; 63, 81 -> "Rain"; 65, 82 -> "Heavy rain"
         in 66..67 -> "Freezing rain"; in 71..77, 85, 86 -> "Snow"; in 95..99 -> "Thunderstorm"
         else -> "—"
+    }
+}
+
+private val altitudeThread = java.util.concurrent.Executors.newSingleThreadExecutor()
+private val seaLevelConverter by lazy { android.location.altitude.AltitudeConverter() }
+
+/**
+ * A fix's height above sea level, or null, handed to [done] on the main thread. Raw GPS height is
+ * measured from a model ellipsoid (60-100 m off in India), so it's converted (Android 14+, a disk
+ * read: done off the main thread); fixes with poor vertical accuracy are dropped.
+ */
+fun Context.seaLevel(l: Location, done: (Double?) -> Unit) {
+    val main = android.os.Handler(android.os.Looper.getMainLooper())
+    altitudeThread.execute {
+        val alt = if (!l.hasAltitude() || (l.hasVerticalAccuracy() && l.verticalAccuracyMeters > 15f)) null
+        else if (android.os.Build.VERSION.SDK_INT >= 34) runCatching {
+            if (!l.hasMslAltitude()) seaLevelConverter.addMslAltitudeToLocation(this, l)
+            l.mslAltitudeMeters
+        }.getOrNull()
+        else null
+        main.post { done(alt) }
     }
 }

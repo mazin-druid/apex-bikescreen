@@ -87,8 +87,8 @@ class SoloRideService : Service() {
 
     private val gps = LocationListener { l ->
         if (!simulating) kmh = if (l.hasSpeed()) (l.speed * 3.6f).toInt() else kmh
-        recorder.location(l.latitude, l.longitude, if (l.hasAltitude()) l.altitude else null,
-            if (l.hasAccuracy()) l.accuracy else 99f, kmh)
+        val k = kmh
+        seaLevel(l) { alt -> recorder.location(l.latitude, l.longitude, alt, if (l.hasAccuracy()) l.accuracy else 99f, k) }
     }
 
     @SuppressLint("MissingPermission") // Start ride only runs once location is granted

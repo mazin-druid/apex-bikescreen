@@ -259,8 +259,8 @@ class BikeActivity : Activity() {
 
     /** The bike phone's own GPS: the route, distance and climb for the ride report. */
     private val gps = android.location.LocationListener { l ->
-        recorder.location(l.latitude, l.longitude, if (l.hasAltitude()) l.altitude else null,
-            if (l.hasAccuracy()) l.accuracy else 99f, BikeState.speed ?: (l.speed * 3.6f).toInt())
+        val kmh = BikeState.speed ?: (l.speed * 3.6f).toInt()
+        seaLevel(l) { alt -> recorder.location(l.latitude, l.longitude, alt, if (l.hasAccuracy()) l.accuracy else 99f, kmh) }
     }
 
     @android.annotation.SuppressLint("MissingPermission")

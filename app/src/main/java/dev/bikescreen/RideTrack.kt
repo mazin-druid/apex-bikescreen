@@ -12,12 +12,14 @@ import kotlin.math.sqrt
  * distance, climb, corners, launch times, hardest stop and time after dark. Pure Kotlin, unit-tested.
  */
 class RideTrack {
-    data class Pt(val lat: Double, val lon: Double, val kmh: Int)
+    data class Pt(val lat: Double, val lon: Double, val kmh: Int, val alt: Double? = null) // alt: smoothed, metres above sea
+    data class Mark(val lat: Double, val lon: Double, val brake: Boolean) // a hard brake or a hard launch, for the map
 
     val points = ArrayList<Pt>()
     var gpsMeters = 0.0; private set
     var speedMeters = 0.0; private set   // fallback when there's no GPS fix: integrate the speed
     var climb = 0.0; private set
+    var descent = 0.0; private set
     var maxAlt: Double? = null; private set
     var cornersLeft = 0; private set
     var cornersRight = 0; private set
@@ -28,38 +30,52 @@ class RideTrack {
     var hardestBrake = 0.0; private set        // km/h lost per second
     var nightMs = 0L; private set
     var movingMs = 0L; private set
+    var stops = 0; private set
+    var stoppedMs = 0L; private set
+    val marks = ArrayList<Mark>()
 
     val meters get() = if (gpsMeters > 50) gpsMeters else speedMeters
     val start get() = points.firstOrNull()
 
     private var last: Pt? = null
     private var altRef: Double? = null
+    private var altSmooth: Double? = null
 
-    /** A GPS fix. Ignores poor fixes and jitter (< 8 m moves). */
+    /** A GPS fix (alt above sea level, or null when unknown). Ignores poor fixes and jitter (< 8 m moves). */
     fun location(lat: Double, lon: Double, alt: Double?, accuracy: Float, kmh: Int) {
         if (accuracy > 25f) return
-        val p = Pt(lat, lon, kmh)
         val l = last
         if (l != null) {
             val d = distance(l.lat, l.lon, lat, lon)
             if (d < 8) return
             if (d < 2000) gpsMeters += d // a jump of km means a lost fix, not riding
         }
+        // GPS height jumps 5-15 m fix to fix: smooth it, then count climb and descent only in 8 m steps.
+        // ponytail: tuned by eye for a phone without a barometer; ALT_SMOOTH and ALT_STEP are the knobs.
+        val a = alt?.let { v -> (altSmooth?.let { it + ALT_SMOOTH * (v - it) } ?: v).also { altSmooth = it } }
+        val p = Pt(lat, lon, kmh, a)
         points += p; last = p
-        if (alt != null) {
-            maxAlt = maxOf(maxAlt ?: alt, alt)
-            // GPS height wobbles a few metres: count climb only in 5 m steps
+        if (a != null) {
+            maxAlt = maxOf(maxAlt ?: a, a)
             val ref = altRef
-            if (ref == null) altRef = alt
-            else if (alt - ref >= 5) { climb += alt - ref; altRef = alt }
-            else if (ref - alt >= 5) altRef = alt
+            if (ref == null) altRef = a
+            else if (a - ref >= ALT_STEP) { climb += a - ref; altRef = a }
+            else if (ref - a >= ALT_STEP) { descent += ref - a; altRef = a }
         }
+    }
+
+    /** A harsh moment, pinned where the bike last was. */
+    fun harsh(brake: Boolean) {
+        val p = last ?: return
+        if (marks.size < 40) marks += Mark(p.lat, p.lon, brake)
     }
 
     private var lastKmh = -1
     private var lastT = 0L
     private var launchT: Long? = null
     private var launchPeak = 0
+    private var stopSince: Long? = null
+    private var hasMoved = false
 
     /** Speed once a second (t in ms). */
     fun speed(kmh: Int, t: Long) {
@@ -72,6 +88,11 @@ class RideTrack {
             }
             if (t - lastT <= 2_000) hardestBrake = maxOf(hardestBrake, (lastKmh - kmh) * 1000.0 / dt)
         }
+        // stops: standing 3 s or more between moving (not the wait before setting off or after arriving)
+        if (kmh >= RideStats.MOVING_KMH) {
+            stopSince?.let { s -> if (t - s >= 3_000) { stops++; stoppedMs += t - s } }
+            stopSince = null; hasMoved = true
+        } else if (hasMoved && stopSince == null) stopSince = t
         // launch timing: from a standstill straight up, no lifting off on the way
         when {
             kmh <= 3 -> { launchT = t; launchPeak = kmh }
@@ -101,6 +122,9 @@ class RideTrack {
     }
 
     companion object {
+        const val ALT_SMOOTH = 0.25
+        const val ALT_STEP = 8.0
+
         fun distance(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
             val r = 6_371_000.0
             val dLat = Math.toRadians(lat2 - lat1); val dLon = Math.toRadians(lon2 - lon1)

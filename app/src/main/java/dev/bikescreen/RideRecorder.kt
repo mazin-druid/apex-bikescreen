@@ -24,7 +24,9 @@ class RideRecorder {
     /** Once a second while recording. */
     fun tick(kmh: Int, t: Long): RideStats.Event {
         track.speed(kmh, t)
-        return stats.update(kmh, t)
+        val e = stats.update(kmh, t)
+        if (stats.lastHarsh != RideStats.Event.NONE) track.harsh(stats.lastHarsh == RideStats.Event.HARSH_BRAKE)
+        return e
     }
 
     fun lean(deg: Float) {
@@ -50,6 +52,8 @@ class RideRecorder {
             cornerLat = tr.hardestCorner?.lat, cornerLon = tr.hardestCorner?.lon,
             best060 = tr.best060, best0100 = tr.best0100, brake = tr.hardestBrake,
             nightPct = if (tr.movingMs > 0) (tr.nightMs * 100 / tr.movingMs).toInt() else 0,
-            lat = tr.start?.lat, lon = tr.start?.lon) to ArrayList(tr.points)
+            lat = tr.start?.lat, lon = tr.start?.lon,
+            stops = tr.stops, stoppedS = (tr.stoppedMs / 1000).toInt(), descent = tr.descent.toInt(),
+            marks = ArrayList(tr.marks)) to ArrayList(tr.points)
     }
 }
