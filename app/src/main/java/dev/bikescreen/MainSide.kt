@@ -65,6 +65,7 @@ class MainLinkService : Service() {
 
     /** The bike says "PING" every 5 s. Silence for 15 s means its app is gone even if Bluetooth looks up. */
     private var lastBikeSeen = 0L
+    private var linkedAt = 0L
     private val watchdog = object : Runnable {
         override fun run() {
             if (MainState.connectedId != null && SystemClock.elapsedRealtime() - lastBikeSeen > 15_000) {
@@ -188,15 +189,27 @@ class MainLinkService : Service() {
 
     /** Search while not connected, or while the app is open (to keep the Nearby list fresh). */
     /** Search only while we have no bike. Once connected, scanning stops to save battery. */
-    private fun updateScan() = if (gatt == null) scan() else stopScan()
+    /**
+     * Searching: a normal scan. Connected: a low-power one, because the bike only advertises while
+     * nobody is connected, so seeing the connected bike advertise means its app restarted (see [seen]).
+     */
+    private fun updateScan() = when {
+        gatt == null -> scan(ScanSettings.SCAN_MODE_BALANCED)
+        MainState.connectedId != null -> scan(ScanSettings.SCAN_MODE_LOW_POWER)
+        else -> stopScan()
+    }
 
-    private fun scan() {
-        if (scanning) return
+    private var scanMode = -1
+
+    private fun scan(mode: Int) {
+        if (scanning && scanMode == mode) return
+        stopScan()
         val scanner = bt.adapter?.takeIf { it.isEnabled }?.bluetoothLeScanner ?: return status("Bluetooth is off")
         val filter = ScanFilter.Builder().setServiceUuid(ParcelUuid(Protocol.SERVICE)).build()
-        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_BALANCED).build()
+        val settings = ScanSettings.Builder().setScanMode(mode).build()
         scanner.startScan(listOf(filter), settings, scanCallback)
         scanning = true
+        scanMode = mode
     }
 
     private fun stopScan() {
@@ -225,12 +238,19 @@ class MainLinkService : Service() {
     }
 
     private fun seen(s: Screen) {
+        // the connected bike advertising again: its app restarted and our link is a dead one. Hang up now
+        // (not after the 15 s heartbeat), and give the old radio link a moment to close before reconnecting.
+        if (s.id == MainState.connectedId && SystemClock.elapsedRealtime() - linkedAt > 5000) {
+            dlog("connected bike is advertising: it restarted")
+            quietUntil = SystemClock.elapsedRealtime() + 3000
+            drop("Bike screen restarted, reconnecting…")
+        }
         val before = MainState.nearby[s.id]
         MainState.nearby[s.id] = s
         // redraw only when something visible changed, not on every radio packet
         if (before == null || before.name != s.name || s.seenAt - before.seenAt > 2000) MainState.changed()
         if (gatt == null && s.id == MainState.pairId) { MainState.pairId = null; saved.pause(s.id, false); connect(s, MainState.pairKey) }
-        if (gatt == null && s.id in saved.all() && s.id !in saved.paused()) connect(s)
+        if (gatt == null && s.id in saved.all() && s.id !in saved.paused() && SystemClock.elapsedRealtime() >= quietUntil) connect(s)
     }
 
     // ---- connecting ----
@@ -289,6 +309,7 @@ class MainLinkService : Service() {
         MainState.connectingId = null
         MainState.connectedId = id
         lastBikeSeen = SystemClock.elapsedRealtime()
+        linkedAt = lastBikeSeen
         status("Connected to $name")
         ProjectionHost.advertise() // fresh IP/secret before the snapshot goes out
         queue.addAll(MainState.latest.keys) // full snapshot
@@ -297,13 +318,44 @@ class MainLinkService : Service() {
         updateScan()
     }
 
+    private var mtuWait: BluetoothGatt? = null
+    private var discovering: BluetoothGatt? = null
+    /** No automatic reconnect before this: lets a dead radio link really close first. */
+    private var quietUntil = 0L
+
+    /**
+     * Find the bike's service, fresh: a restarted bike app registers it again, so Android's cached copy
+     * is stale. On the radio link left over from before the restart the bike never answers at all, and
+     * reconnecting straight away lands on that same link again: so hang up, wait for it to close, retry.
+     */
+    private fun discover(g: BluetoothGatt) {
+        mtuWait = null
+        discovering = g
+        runCatching { g.javaClass.getMethod("refresh").invoke(g) }
+        g.discoverServices()
+        handler.postDelayed({
+            if (gatt === g && discovering === g) {
+                dlog("services: no answer, closing the old link")
+                quietUntil = SystemClock.elapsedRealtime() + 3000
+                drop("Reconnecting…")
+            }
+        }, 4000)
+    }
+
     private val gattCallback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             handler.post {
                 dlog("state status=$status new=$newState current=${g === gatt}")
                 if (g !== gatt) return@post
                 if (newState == BluetoothProfile.STATE_CONNECTED) {
-                    if (!g.requestMtu(247)) g.discoverServices()
+                    // After the bike app restarts, the radio link underneath is often still up: Android
+                    // reports "connected" at once, and the bike never answers a second MTU request on it
+                    // (it's agreed once per link). Waiting for that answer stalled every reconnect.
+                    mtuWait = g
+                    if (!g.requestMtu(247)) discover(g)
+                    else handler.postDelayed({
+                        if (gatt === g && mtuWait === g) { dlog("mtu: no answer, going on"); discover(g) }
+                    }, 1500)
                 } else {
                     drop("Lost connection, searching…")
                 }
@@ -312,13 +364,19 @@ class MainLinkService : Service() {
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) {
             handler.post {
+                dlog("mtu $mtu status=$status")
+                if (g !== gatt || mtuWait !== g) return@post
                 if (status == BluetoothGatt.GATT_SUCCESS) { payload = mtu - 3 - Link.TAG; MainState.payload = payload }
-                g.discoverServices()
+                discover(g)
             }
         }
 
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
-            handler.post { dlog("services status=$status found=${g.getService(Protocol.SERVICE) != null}"); if (g === gatt) subscribe(g) }
+            handler.post {
+                dlog("services status=$status found=${g.getService(Protocol.SERVICE) != null}")
+                if (discovering === g) discovering = null
+                if (g === gatt) subscribe(g)
+            }
         }
 
         override fun onDescriptorWrite(g: BluetoothGatt, d: BluetoothGattDescriptor, status: Int) {
